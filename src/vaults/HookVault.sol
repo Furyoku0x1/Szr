@@ -156,8 +156,10 @@ abstract contract HookVault is ERC20, ReentrancyGuard, IHookVault {
         uint256 supply = totalSupply();
         if (supply == 0) revert NotSeeded();
         if (supply + shares > depositCap) revert DepositCapExceeded();
-        // Fees and profit up to now belong to the holders there are now, so they are booked
-        // before the supply changes.
+        // Rewards booked here stream over `REWARD_PERIOD` to whoever holds while the stream
+        // runs, which guards against a deposit made just to catch a payout. So a deposit
+        // shares in rewards not yet booked, and a withdrawal leaves its unstreamed rewards
+        // behind. What is booked is booked before the supply changes.
         _harvest();
         _checkpoint();
         // Everything the depositor pays rounds up, and everything a holder is paid rounds
@@ -343,13 +345,14 @@ abstract contract HookVault is ERC20, ReentrancyGuard, IHookVault {
 
     /// @dev Pushes the market's pending profit down, then books what is new in every reward
     /// token. A controller that fails is skipped, so it can never hold withdrawals back.
-    /// Before the first deposit there are no holders, so nothing is booked.
+    /// Before the first deposit, and while only the locked shares exist, there are no holders,
+    /// so nothing is booked: the tokens wait in the vault for the next one (28-L-5).
     function _checkpoint() internal {
         if (address(controller).code.length != 0) {
             try controller.distribute{ gas: CONTROLLER_GAS }(rewardList) { } catch { }
         }
         uint256 supply = totalSupply();
-        if (supply == 0) return;
+        if (supply <= MINIMUM_SHARES) return;
         uint256 count = rewardList.length;
         for (uint256 index; index < count; index++) {
             _book(rewardList[index], supply);

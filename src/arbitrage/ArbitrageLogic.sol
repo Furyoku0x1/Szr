@@ -303,8 +303,9 @@ abstract contract ArbitrageLogic {
     /// @dev A pool on this hook. `origin` is the market it was created in and never
     /// changes; `market` is the market searching it now, zero while it is untracked.
     /// `home` is the token its searches count profit in, chosen when it is tracked. Zero is
-    /// native ETH, so `picked` says whether there is one at all; a pool with none is never
-    /// searched.
+    /// native ETH, so `picked` says whether there is one at all. Only `arb` and `partnerOf`
+    /// read them: a swap in a pool whose token was not picked is still searched once one of
+    /// its tokens is chosen, from the books of the tokens the market counts in.
     struct Pool {
         uint32 origin;
         uint32 market;
@@ -691,7 +692,10 @@ abstract contract ArbitrageLogic {
             wrappedIn[id].push(poolId);
             wrappedAt[id][poolId] = wrappedIn[id].length;
         }
-        if (markets[id].ask == 0) markets[id].ask = ASK_DEFAULT;
+        if (markets[id].ask == 0) {
+            markets[id].ask = ASK_DEFAULT;
+            emit PricerGasSet(id, uint32(ASK_DEFAULT * ASK_UNIT));
+        }
         _requireWorkable(id, markets[id].gasLimit);
     }
 
@@ -711,7 +715,17 @@ abstract contract ArbitrageLogic {
         wrappedAt[id][last] = at;
         list.pop();
         wrappedAt[id][poolId] = 0;
-        if (list.length == 0) markets[id].ask = 0;
+    }
+
+    /// @dev What a pricer gets for one answer in a search of market `id`, in gas: zero for a
+    /// market with no wrapped pool, which then reserves nothing for asking and runs no
+    /// wrapped-only guard. The owner's `setPricerGas` is kept in `ask` while the list is empty,
+    /// so adding a wrapped pool again keeps it (28-L-2); every reader that decides reserves or
+    /// guards keys off the list through here.
+    function _askOf(uint256 id) internal view returns (uint256 ask) {
+        ask = markets[id].ask * ASK_UNIT;
+        if (ask == 0) return 0;
+        if (wrappedIn[id].length == 0) return 0;
     }
 
     function _track(uint256 id, PoolKey memory pool, bytes32 poolId) internal {
@@ -820,7 +834,7 @@ abstract contract ArbitrageLogic {
     /// tracked, only on how many venues one search can price.
     function _minimumGasLimit(uint256 id) internal view returns (uint256) {
         (uint256 venues, uint256 books) = _mostVenues(id);
-        uint256 ask = markets[id].ask * ASK_UNIT;
+        uint256 ask = _askOf(id);
         uint256 wrapped = _listed(id, ask);
         (uint256 book, uint256 scan, uint256 overhead) = _reserves(venues, ask, wrapped);
         // What the search before a swap needs to start, reading the prices and the first
@@ -1029,7 +1043,7 @@ abstract contract ArbitrageLogic {
 
     /// @dev What a head's search needs to start: its floor, and reading the prices first.
     function _needed(uint256 id, address base, bool before) internal view returns (uint256) {
-        uint256 ask = markets[id].ask * ASK_UNIT;
+        uint256 ask = _askOf(id);
         uint256 venues = _venueCount(id, base);
         uint256 wrapped = _listed(id, ask);
         (uint256 book,,) = _reserves(venues, ask, wrapped);
@@ -1339,7 +1353,12 @@ abstract contract ArbitrageLogic {
     /// @dev Sets what lasts for one search only.
     function _begin(uint256 id) internal {
         if (strained) strained = false;
-        asking = markets[id].ask * ASK_UNIT;
+        // `_askOf`, written out: this runs before every search.
+        uint256 ask = markets[id].ask * ASK_UNIT;
+        if (ask != 0) {
+            if (wrappedIn[id].length == 0) ask = 0;
+        }
+        asking = ask;
     }
 
     function _cycleMany(Many memory run) internal {
@@ -1667,8 +1686,10 @@ abstract contract ArbitrageLogic {
     /// alone, and never called: it could be written to revert, burn gas or misreport its
     /// balance. Its mark survives unless a cycle redeems through Core, which uses the slot
     /// for WETH and leaves it empty, or the market uses wrapped pools (see
-    /// `_clear`). A router that marked such a token for an earlier hop and settles it after
-    /// this swap then has its transaction revert; nothing is lost. The same goes for a cycle
+    /// `_clear`). A router that marked and paid such a token for an earlier hop, then swaps
+    /// through a hooked pool, can have that payment stranded in the pool manager if it acts on
+    /// `settle()`'s return value: a router that settles a fixed amount just reverts. Settle
+    /// such a token before the swap (28-F-M1). The same goes for a cycle
     /// that unwraps WETH, which clears the slot to settle ETH (see `_convert`), in every
     /// market: an untraded token's mark is lost, a traded one is marked again afterwards.
     function _release(address payer) internal returns (address resync) {
@@ -3028,9 +3049,13 @@ abstract contract ArbitrageLogic {
     /// @dev Core pays exactly NAV in WETH per SZR and takes no fee.
     function _redeemQuote() internal view returns (uint256 rate, uint256 keep) {
         uint256 nav = core.NAV();
-        // Beyond this the conversion below would overflow; no real NAV comes close.
-        if (nav > type(uint64).max) return (0, 0);
+        // Beyond this the conversion below would overflow 256 bits (a NAV of about 2^64 WETH
+        // per SZR); no real NAV comes close. A rate outside the band is no price, as for any
+        // other quote.
+        if (nav >= uint256(type(uint64).max) * WAD) return (0, 0);
         rate = FixedPointMathLib.sqrt(FixedPointMathLib.fullMulDiv(nav, Q192, WAD));
+        if (rate < MIN_RATE) return (0, 0);
+        if (rate > MAX_RATE) return (0, 0);
         keep = WAD;
     }
 

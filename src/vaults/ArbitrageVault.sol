@@ -11,7 +11,7 @@ import { SqrtPriceMath } from "v4-core/libraries/SqrtPriceMath.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { PoolId, PoolIdLibrary } from "v4-core/types/PoolId.sol";
-import { Currency } from "v4-core/types/Currency.sol";
+import { Currency, CurrencyLibrary } from "v4-core/types/Currency.sol";
 import { BalanceDelta } from "v4-core/types/BalanceDelta.sol";
 import { ArbitrageApi } from "../arbitrage/ArbitrageApi.sol";
 import { SZR_MARKET_ID } from "../arbitrage/ArbitrageLogic.sol";
@@ -41,6 +41,7 @@ import { HookVault } from "./HookVault.sol";
 contract ArbitrageVault is HookVault, IUnlockCallback {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
+    using CurrencyLibrary for Currency;
 
     uint256 public constant MAX_POSITIONS = 8;
     // How far a pool's price may be from the curator's expected price, in basis points of
@@ -48,6 +49,7 @@ contract ArbitrageVault is HookVault, IUnlockCallback {
     uint256 internal constant TOLERANCE_BPS = 100;
     uint256 internal constant KIND_MODIFY = 0;
     uint256 internal constant KIND_SWAP = 1;
+    uint256 internal constant KIND_COLLECT = 2;
 
     error PriceOutOfRange();
     error MovedThisBlock();
@@ -401,7 +403,9 @@ contract ArbitrageVault is HookVault, IUnlockCallback {
         if (expected == bytes32(0)) revert UnexpectedCallback();
         if (keccak256(data) != expected) revert UnexpectedCallback();
         expected = bytes32(0);
-        if (abi.decode(data, (uint256)) == KIND_SWAP) return _runSwap(data);
+        uint256 kind = abi.decode(data, (uint256));
+        if (kind == KIND_SWAP) return _runSwap(data);
+        if (kind == KIND_COLLECT) return _runCollect(data);
         return _runModify(data);
     }
 
@@ -490,12 +494,41 @@ contract ArbitrageVault is HookVault, IUnlockCallback {
         amount0 = _settle(home.currency0, net.amount0(), who);
         amount1 = _settle(home.currency1, net.amount1(), who);
         if (who == address(this)) _moveIdle(change, amount0, amount1);
-        if (fees.amount0() != 0) {
-            poolManager.take(home.currency0, address(this), uint128(fees.amount0()));
+        if (fees.amount0() != 0) _keep(home.currency0, uint128(fees.amount0()));
+        if (fees.amount1() != 0) _keep(home.currency1, uint128(fees.amount1()));
+    }
+
+    /// @dev Takes collected fees as tokens. A token that refuses the transfer (a blocklist) must
+    /// not freeze holders' principal, so the fees are then kept as a pool-manager claim, which
+    /// settles the unlock all the same. Claims are not booked as rewards until they are tokens.
+    function _keep(Currency currency, uint256 amount) internal {
+        try poolManager.take(currency, address(this), amount) { }
+        catch {
+            poolManager.mint(address(this), currency.toId(), amount);
         }
-        if (fees.amount1() != 0) {
-            poolManager.take(home.currency1, address(this), uint128(fees.amount1()));
+    }
+
+    /// @notice Turns the fees held as claims in `currency` back into tokens, once the token
+    /// accepts transfers to the vault again. Anyone may call it. While the token still refuses,
+    /// it does nothing. A later `harvest` books what it took.
+    function collectHeld(Currency currency) external nonReentrant {
+        uint256 held = poolManager.balanceOf(address(this), currency.toId());
+        if (held == 0) return;
+        bytes memory payload = abi.encode(KIND_COLLECT, currency);
+        expected = keccak256(payload);
+        poolManager.unlock(payload);
+        if (expected != bytes32(0)) revert UnexpectedCallback();
+    }
+
+    function _runCollect(bytes calldata data) internal returns (bytes memory) {
+        (, Currency currency) = abi.decode(data, (uint256, Currency));
+        uint256 held = poolManager.balanceOf(address(this), currency.toId());
+        poolManager.burn(address(this), currency.toId(), held);
+        try poolManager.take(currency, address(this), held) { }
+        catch {
+            poolManager.mint(address(this), currency.toId(), held);
         }
+        return "";
     }
 
     /// @dev A removal adds what it returned to idle principal. An addition may spend only

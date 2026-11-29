@@ -496,7 +496,8 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
         // The owner can still clear it, which empties the list and stops the asking.
         hook.setConnector(1, route, false);
         assertEq(hook.wrappedPools(1).length, 0, "unlisted once cleared");
-        assertEq(hook.market(1).pricerGas, 0, "no longer asking");
+        // The setting is kept (28-L-2); with the list empty nothing asks or is reserved for it.
+        assertEq(hook.market(1).pricerGas, 48_000, "the setting is kept");
     }
 
     /// Anyone can call `arb`, and can stage a failure for it. It reports the failure but

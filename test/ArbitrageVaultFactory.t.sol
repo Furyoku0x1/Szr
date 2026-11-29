@@ -101,6 +101,32 @@ contract ArbitrageVaultFactoryTest is MarketsWorld {
         factory.createArbitrageVault(made, first, 2_001);
     }
 
+    /// A listed vault receives its market's profit only while its controller is the market's
+    /// recipient (28-L-4).
+    function testReceivesProfitFollowsTheMarketsRecipient() public {
+        address made = _controller();
+        vm.prank(team);
+        address other = factory.createController(id, team);
+        vm.prank(curator);
+        address vault = factory.createArbitrageVault(made, first, 1_000);
+        vm.prank(team);
+        address vaultTwo = factory.createArbitrageVault(other, first, 1_000);
+        assertFalse(factory.receivesProfit(vault), "not the recipient yet");
+        vm.prank(team);
+        hook.setRecipient(id, made);
+        assertTrue(factory.receivesProfit(vault), "under the market's recipient controller");
+        assertFalse(factory.receivesProfit(vaultTwo), "another controller of the same market");
+        vm.prank(team);
+        hook.setRecipient(id, other);
+        assertFalse(factory.receivesProfit(vault), "after the recipient changes");
+        assertTrue(factory.receivesProfit(vaultTwo));
+        assertFalse(factory.receivesProfit(address(0xBAD)), "an unlisted address");
+        vm.prank(stranger);
+        address loose =
+            factory.createMetricVault(address(0), address(metricPool), 500, stranger);
+        assertFalse(factory.receivesProfit(loose), "a vault with no controller");
+    }
+
     function testMetricVaultWithAndWithoutAController() public {
         address made = _controller();
         vm.prank(curator);

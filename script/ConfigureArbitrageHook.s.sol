@@ -95,6 +95,9 @@ contract ConfigureArbitrageHook is Script {
             for (uint256 place; place < poolIds.length; place++) {
                 poolIds[place] = PoolId.unwrap(liquidity.key(group.positions[place]).toId());
             }
+            // Leaders already set to this list are not sent again: it costs a transaction.
+            bytes32[] memory current = config.hook.leadersOf(1, token, group.partner);
+            if (keccak256(abi.encode(current)) == keccak256(abi.encode(poolIds))) continue;
             config.hook.setLeaders(1, token, group.partner, poolIds);
         }
         _approveProfitTokens(config);

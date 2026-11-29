@@ -150,6 +150,18 @@ contract MarkRouter is IUnlockCallback {
             _pay(input, amount, payer);
             manager.settle();
         }
+        if (mode == 3) {
+            // A third token paid in first: 500e18 of it is marked and sent, then the swap, then
+            // `settle()`, as a router that credits itself from the return value would.
+            manager.sync(Currency.wrap(third));
+            IERC20(third).transferFrom(payer, address(manager), 500e18);
+            got = _swap(key, zeroForOne, amount);
+            // Then the input is paid in the ordinary way, with its own sync, so that with the
+            // check absent the swap completes and the third token is stranded.
+            manager.sync(input);
+            _pay(input, amount, payer);
+            manager.settle();
+        }
         if (mode == 2) {
             manager.sync(Currency.wrap(third));
             got = _swap(key, zeroForOne, amount);
@@ -579,12 +591,75 @@ contract MetricVenueGuardsTest is MetricVenueSearchWorld {
         assertEq(router.recorded(), address(0), "no mark after the second swap");
     }
 
-    /// A token the pool does not hold, marked by the swapper, is never called by the wrapper
-    /// and its mark is not restored. Only the pool manager's own `sync` reads its balance.
-    function testAnUnrelatedMarkedTokenIsNeverCalled() public {
+    function _has(bytes memory data, bytes4 wanted) internal pure returns (bool) {
+        for (uint256 index; index + 4 <= data.length; index++) {
+            bytes4 found = bytes4(
+                bytes.concat(data[index], data[index + 1], data[index + 2], data[index + 3])
+            );
+            if (found == wanted) return true;
+        }
+        return false;
+    }
+
+    /// A token the pool does not hold, left marked by the swapper, is refused before anything
+    /// is credited or replaced (28-F-M1): the swap reverts, and the wrapper calls nothing.
+    function testAnUnrelatedMarkedTokenIsRefused() public {
         TestAsset third = new TestAsset();
-        vm.expectCall(address(third), abi.encodeWithSelector(IERC20.balanceOf.selector), 1);
-        MarkRouter router = _markRun(2, address(third));
-        assertEq(router.recorded(), address(0), "the mark was replaced, not restored");
+        MarkRouter router = new MarkRouter(manager);
+        backing.approve(address(router), type(uint256).max);
+        coin.approve(address(router), type(uint256).max);
+        bool zeroForOne = Currency.unwrap(metricKey.currency0) == address(backing);
+        (bool ok, bytes memory reason) = address(router)
+            .call(abi.encodeCall(router.run, (metricKey, zeroForOne, 1e18, 2, address(third))));
+        assertFalse(ok, "refused");
+        assertTrue(_has(reason, MetricVenueHook.ForeignMark.selector), "as ForeignMark");
+    }
+
+    /// The reviewer's proof of concept: 500e18 of a third token paid in first used to be
+    /// stranded in the pool manager. Now the swap reverts, and the payer keeps it.
+    function testAPrepaidThirdTokenIsRefusedAndKept() public {
+        TestAsset third = new TestAsset();
+        third.mint(address(this), 500e18);
+        MarkRouter router = new MarkRouter(manager);
+        backing.approve(address(router), type(uint256).max);
+        coin.approve(address(router), type(uint256).max);
+        third.approve(address(router), type(uint256).max);
+        bool zeroForOne = Currency.unwrap(metricKey.currency0) == address(backing);
+        (bool ok, bytes memory reason) = address(router)
+            .call(abi.encodeCall(router.run, (metricKey, zeroForOne, 1e18, 3, address(third))));
+        assertEq(third.balanceOf(address(this)), 500e18, "the payer keeps it");
+        assertEq(third.balanceOf(address(manager)), 0, "and none is stranded");
+        assertFalse(ok, "refused");
+        assertTrue(_has(reason, MetricVenueHook.ForeignMark.selector), "as ForeignMark");
+    }
+
+    /// The same payment when the swap starts a trigger search: the search reaches a cycle and
+    /// clears the sync slot, so the check has to come before it (28-F-M1, reviewer's case).
+    function testAPrepaidThirdTokenIsRefusedWhenATriggerSearchRuns() public {
+        _useQuotePool();
+        _openGap();
+        TestAsset third = new TestAsset();
+        third.mint(address(this), 500e18);
+        MarkRouter router = new MarkRouter(manager);
+        backing.approve(address(router), type(uint256).max);
+        coin.approve(address(router), type(uint256).max);
+        usd.approve(address(router), type(uint256).max);
+        third.approve(address(router), type(uint256).max);
+        bool zeroForOne = Currency.unwrap(metricKey.currency0) == _payToken();
+        (bool ok, bytes memory reason) = address(router)
+            .call(abi.encodeCall(router.run, (metricKey, zeroForOne, 1e18, 3, address(third))));
+        assertEq(third.balanceOf(address(this)), 500e18, "the payer keeps it");
+        assertEq(third.balanceOf(address(manager)), 0, "and none is stranded");
+        assertFalse(ok, "refused");
+        assertTrue(_has(reason, MetricVenueHook.ForeignMark.selector), "as ForeignMark");
+    }
+
+    /// A mark on one of the pool's own tokens is still credited and restored (mode 1 above
+    /// and mode 0), and an ordinary swap is unchanged.
+    function testOwnTokenMarksAndOrdinarySwapsAreUnchanged() public {
+        uint256 coinBefore = coin.balanceOf(address(this));
+        _markRun(0, address(0));
+        assertEq(coin.balanceOf(address(this)), coinBefore + 1e18, "an own-token mark works");
+        _trade(metricKey, address(backing), 1e18);
     }
 }

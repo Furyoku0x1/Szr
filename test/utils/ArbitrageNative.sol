@@ -30,6 +30,16 @@ contract BrokenWrapAsset is TestAsset {
     }
 }
 
+/// @dev A WETH whose `deposit` burns a fixed amount of gas first, and then wraps. A swap
+/// with less gas than that runs out inside it.
+contract BurnWrapAsset is TestAsset {
+    function deposit() external payable {
+        uint256 start = gasleft();
+        while (start - gasleft() < 700_000) { }
+        _mint(msg.sender, msg.value);
+    }
+}
+
 /// @dev A WETH whose `withdraw` reverts with no data, though `deposit` works.
 contract BrokenUnwrapAsset is TestAsset {
     function deposit() external payable {

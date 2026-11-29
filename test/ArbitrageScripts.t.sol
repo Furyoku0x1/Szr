@@ -93,7 +93,15 @@ contract ArbitrageScriptsTest is ArbitrageWorld {
             _id(locker.key(id)),
             "leads its group"
         );
+        vm.recordLogs();
         setup.run(plan);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 index; index < logs.length; index++) {
+            assertTrue(
+                logs[index].topics[0] != ArbitrageLogic.LeadersSet.selector,
+                "leaders already set are not sent again"
+            );
+        }
         assertEq(hook.market(1).poolCount, 3, "running again changes nothing");
         // The pool it set up is searched like any other.
         uint256 inventory = core.unreleasedSupply();

@@ -111,6 +111,17 @@ contract ArbitrageVaultFactory {
         _record(vault, controller, Kind.Metric, curator);
     }
 
+    /// @notice Whether a listed vault receives its market's profit: its controller is the
+    /// market's current recipient. A market's owner can make several controllers, and each
+    /// stays listed, so being listed alone does not say so (28-L-4).
+    function receivesProfit(address vault) external view returns (bool) {
+        if (!isVault[vault]) return false;
+        address controller = address(IHookVault(vault).controller());
+        if (controller == address(0)) return false;
+        uint256 market = MarketController(controller).market();
+        return hook.market(market).recipient == controller;
+    }
+
     function _requireCurator(address controller) internal view {
         if (!isController[controller]) revert UnknownController();
         if (MarketController(controller).curator() != msg.sender) revert NotCurator();

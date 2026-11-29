@@ -190,6 +190,8 @@ contract MetricArbitrageExtensionTest is MarketsWorld, IFill {
         extension.initialize(address(0x1), abi.encode(id, none, uint32(1), RESERVE));
         vm.expectRevert(MetricArbitrageExtension.BadTokens.selector);
         extension.initialize(address(0x1), abi.encode(id, three, uint32(1), RESERVE));
+        vm.expectRevert(MetricArbitrageExtension.GasCapZero.selector);
+        extension.initialize(address(0x1), abi.encode(id, one, uint32(0), RESERVE));
         vm.expectRevert(MetricArbitrageExtension.GasCapTooHigh.selector);
         extension.initialize(address(0x1), abi.encode(id, one, uint32(20_000_001), RESERVE));
         vm.expectRevert();

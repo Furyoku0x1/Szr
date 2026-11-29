@@ -83,10 +83,14 @@ abstract contract CyclePart is ArbitrageLogic {
     /// it is an upgradeable proxy, so that is not a promise.
     function _payNative(uint256 profit, uint256 share) internal {
         _take(Currency.wrap(address(0)), address(this), profit);
-        // A failed wrap is a named error: an empty revert would be read as too little gas.
+        // A wrap that fails with most of its gas left failed on purpose, and is a named error.
+        // One that ran out of gas ends with an empty revert, which `_judge` reads as too
+        // little gas when the swap's own gas was the limit (28-L-3), as `V4Read._funded` does.
+        uint256 before = gasleft();
         try IWrapped(backingAsset).deposit{ value: profit }() { }
         catch {
-            revert V4Read.Unsettled();
+            if (gasleft() >= before / 2) revert V4Read.Unsettled();
+            revert();
         }
         SafeTransferLib.safeTransfer(backingAsset, shareRecipient[address(0)], share);
         if (profit != share) {

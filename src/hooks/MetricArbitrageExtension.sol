@@ -15,10 +15,10 @@ interface IArbitrageSweep {
 /// every real swap in the pool. It never reverts a swap: Metric reverts the trader's whole
 /// swap when an extension reverts, so every failure of the sweep is caught here.
 /// @dev Inside a v4 unlock (a swap routed through `MetricVenueHook`) the hook's own unlock
-/// reverts and is caught, so that route gets no sweep from here. It is meant to be covered by
-/// the hook's venue triggers, but those need an approved pricer and none may be set yet, so
-/// today that route gets no search at all. The Metric pool is locked while it calls this, so
-/// the sweep prices the v4 pools and other venues.
+/// reverts and is caught, so that route gets no sweep from here. It is covered by the hook's
+/// venue triggers instead, which run when the market has a `MetricPricer` approved for the
+/// wrapper hook. The Metric pool is locked while it calls this, so the sweep prices the v4
+/// pools and other venues.
 ///
 /// Known limit: a sweep only runs when more than `gasCap + reserve` gas is left, and it
 /// leaves at least `reserve` for the rest of the swap. A swap whose remaining work (or a
@@ -69,6 +69,7 @@ contract MetricArbitrageExtension is IMetricOmmExtensions {
     error AlreadyRegistered();
     error BadTokens();
     error GasCapTooHigh();
+    error GasCapZero();
     error UnknownCall();
     error ReserveTooLow();
     error ReserveTooHigh();
@@ -90,6 +91,8 @@ contract MetricArbitrageExtension is IMetricOmmExtensions {
             abi.decode(data, (uint256, address[], uint32, uint256));
         if (tokens.length == 0) revert BadTokens();
         if (tokens.length > 2) revert BadTokens();
+        // A cap of zero would make every sweep a no-op.
+        if (gasCap == 0) revert GasCapZero();
         if (gasCap > MAX_GAS_CAP) revert GasCapTooHigh();
         if (reserve < MIN_RESERVE) revert ReserveTooLow();
         if (reserve > MAX_RESERVE) revert ReserveTooHigh();

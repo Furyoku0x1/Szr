@@ -441,6 +441,12 @@ contract ArbitrageProbe is ArbitrageApi {
         active = 0;
     }
 
+    /// What Core quotes for a redemption: the square-root price in WETH per SZR (Q96) and the
+    /// share the trade keeps, or zeros when Core is no venue.
+    function redeemQuote() external view returns (uint256 rate, uint256 keep) {
+        return _redeemQuote();
+    }
+
     /// The gas `_best` uses ranking a book of the pool `focusId` and `ids`, all of SZR/WETH,
     /// and the plan it picks. The book is priced first, as it is in a search, so only the
     /// ranking is counted.

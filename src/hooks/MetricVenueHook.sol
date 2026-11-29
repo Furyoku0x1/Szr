@@ -108,6 +108,7 @@ contract MetricVenueHook is IMetricSwapCallback {
     error AmountTooLarge();
     error BadFill();
     error NoHook();
+    error ForeignMark();
 
     constructor(address firstOwner, address factory, IPoolManager manager, address searcher) {
         if (uint160(address(this)) & Hooks.ALL_HOOK_MASK != FLAGS) revert InvalidHookAddress();
@@ -282,6 +283,9 @@ contract MetricVenueHook is IMetricSwapCallback {
             exactIn ? uint256(-params.amountSpecified) : uint256(params.amountSpecified);
         if (asked > uint256(uint128(type(int128).max))) revert AmountTooLarge();
 
+        // Before the search: a search that tries a cycle can clear the sync slot, and with it
+        // the mark this refuses.
+        _refuseForeignMark(key);
         _search(key, true, sender);
         _credit(key, sender);
         (int128 paid, int128 got) =
@@ -367,14 +371,27 @@ contract MetricVenueHook is IMetricSwapCallback {
         poolManager.sync(Currency.wrap(token));
     }
 
+    /// @dev Reverts when the sync slot holds a token that is neither of the pool's two (28-F-M1).
+    function _refuseForeignMark(PoolKey calldata key) internal view {
+        address synced = Currency.unwrap(poolManager.getSyncedCurrency());
+        if (synced == address(0)) return;
+        if (synced == Currency.unwrap(key.currency0)) return;
+        if (synced == Currency.unwrap(key.currency1)) return;
+        revert ForeignMark();
+    }
+
     /// @dev A router that pays first marks the input token as synced, sends it, swaps, and
     /// settles at the end. This hook's own `sync` for the output would replace that mark, so
     /// the router's settlement would credit nothing. A payment already made is therefore
     /// credited to the swapper now, before the Metric callback takes the input out of the
     /// pool manager (which would hide it), and the mark is put back once the output is
     /// settled. Only the pool's own two tokens are looked at, which Metric's pool has been
-    /// checked against: any other token's mark is replaced and not restored, so that no
-    /// other token is ever called.
+    /// checked against. A mark on any other token is refused before the search
+    /// (`_refuseForeignMark`), which can clear the slot itself: crediting it would call that
+    /// token in the middle of a swap, and ignoring it would let this hook's own `sync` replace
+    /// the mark and strand a payment already made (28-F-M1). The whole transaction reverts,
+    /// so nothing is lost. A router that pays a token not in the pool settles it before
+    /// the swap.
     function _credit(PoolKey calldata key, address sender) internal {
         address synced = Currency.unwrap(poolManager.getSyncedCurrency());
         if (synced == address(0)) return;

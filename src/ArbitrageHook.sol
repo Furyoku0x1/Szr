@@ -57,7 +57,7 @@ import { SizerPart } from "./arbitrage/ArbitrageSizer.sol";
 /// transaction: a transaction with several hooked swaps spends its gas across their searches,
 /// and the rule is promised only for ordinary pools.
 /// v4 skips hook callbacks for the hook's own swaps.
-/// @dev The code is split over this contract and four modules, so that each fits the
+/// @dev The code is split over this contract and five modules, so that each fits the
 /// 24,576 bytes many chains allow. This contract holds all the state and the address the pool
 /// manager knows. What it does not carry itself it reaches by delegatecall, so the modules'
 /// code runs on this contract's storage, with its address, balances and logs. The module

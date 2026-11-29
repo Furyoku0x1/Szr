@@ -120,4 +120,35 @@ contract ArbitrageScriptLimitsTest is MarketsWorld {
         assertEq(hook.minimumGasLimit(opened), 14_680_000, "three tokens");
         assertEq(hook.market(opened).gasLimit, 25_000_000, "the allowance asked for");
     }
+
+    /// A market counting in `[ETH, WETH]` is set up and switched on by the script, with ETH
+    /// (address zero) as the base of its leaders and one of its floors (L7).
+    function testScriptSetsUpAMarketChoosingEthAndWeth() public {
+        hook.setProfitToken(address(0), desk);
+        OpenArbitrageMarket.Config memory plan;
+        plan.hook = hook;
+        plan.owner = owner;
+        plan.recipient = address(0xA8);
+        plan.tokens = new address[](2);
+        plan.tokens[0] = address(0);
+        plan.tokens[1] = address(backing);
+        plan.pools = new PoolKey[](2);
+        plan.pools[0] = _pair(address(0), address(coin), 3_000, address(hook));
+        plan.pools[1] = _pair(address(0), address(coin), 500, address(hook));
+        plan.prices = new uint160[](2);
+        plan.prices[0] = uint160(1 << 96);
+        plan.prices[1] = uint160(1 << 96);
+        plan.groups = new OpenArbitrageMarket.Group[](1);
+        plan.groups[0] = OpenArbitrageMarket.Group(
+            address(0), address(coin), _list(_id(plan.pools[0]), _id(plan.pools[1]))
+        );
+        plan.limits = new OpenArbitrageMarket.Limit[](2);
+        plan.limits[0] = OpenArbitrageMarket.Limit(address(0), 1e15);
+        plan.limits[1] = OpenArbitrageMarket.Limit(address(backing), 1e15);
+        uint256 opened = new OpenArbitrageMarket().run(plan);
+        assertEq(hook.tokensOf(opened).length, 2, "ETH and WETH");
+        assertGt(hook.market(opened).gasLimit, 0, "switched on");
+        assertEq(hook.leadersOf(opened, address(0), address(coin)).length, 2, "ETH's leaders");
+        assertEq(hook.minimumProfit(opened, address(0)), 1e15, "ETH's floor");
+    }
 }

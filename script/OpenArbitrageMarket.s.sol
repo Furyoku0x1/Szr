@@ -67,6 +67,7 @@ contract OpenArbitrageMarket is Script {
     error MissingHook();
     error MismatchedLists();
     error ValueTooLarge();
+    error EthAndAnAddress();
 
     function run() external returns (uint256) {
         return run(_readConfig());
@@ -172,8 +173,10 @@ contract OpenArbitrageMarket is Script {
         }
         config.venues = _readPools("MARKET_VENUE", address(0));
         config.connectors = _readPools("MARKET_CONNECTOR", address(0));
-        address base = vm.envOr("MARKET_LEADER_BASE", address(0));
-        if (base != address(0)) {
+        // Address zero is native ETH, so "not given" cannot be read from it: ETH is asked for
+        // with its own flag, and the address variable must then be unset.
+        address base = _tokenOrEth("MARKET_LEADER_BASE");
+        if (_given(base, "MARKET_LEADER_BASE")) {
             config.groups = new Group[](1);
             config.groups[0] = Group(
                 base,
@@ -181,8 +184,8 @@ contract OpenArbitrageMarket is Script {
                 vm.envBytes32("MARKET_LEADER_POOLS", ",")
             );
         }
-        address profitToken = vm.envOr("MARKET_PROFIT_TOKEN", address(0));
-        if (profitToken != address(0)) {
+        address profitToken = _tokenOrEth("MARKET_PROFIT_TOKEN");
+        if (_given(profitToken, "MARKET_PROFIT_TOKEN")) {
             config.limits = new Limit[](1);
             config.limits[0] = Limit(
                 profitToken,
@@ -193,6 +196,25 @@ contract OpenArbitrageMarket is Script {
             uint32(_narrow(vm.envOr("MARKET_GAS_LIMIT", uint256(0)), type(uint32).max));
         config.edge =
             uint64(_narrow(vm.envOr("MARKET_MINIMUM_EDGE", uint256(0)), type(uint64).max));
+    }
+
+    /// @dev Whether a token was given: by address, or as native ETH with its flag.
+    function _given(address token, string memory name) internal view returns (bool given) {
+        if (token != address(0)) given = true;
+        if (_asksForEth(name)) given = true;
+    }
+
+    function _asksForEth(string memory name) internal view returns (bool) {
+        return vm.envOr(string.concat(name, "_IS_ETH"), false);
+    }
+
+    /// @dev The token named by `name`, or zero when it is unset or the flag asks for ETH. Both
+    /// at once is refused.
+    function _tokenOrEth(string memory name) internal view returns (address token) {
+        token = vm.envOr(name, address(0));
+        if (token != address(0)) {
+            if (_asksForEth(name)) revert EthAndAnAddress();
+        }
     }
 
     /// @dev Every name starts with `MARKET_`, so none collides with the other scripts'

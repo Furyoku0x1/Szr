@@ -66,6 +66,22 @@ contract HookVaultRewardsTest is VaultWorld {
         vault.harvest();
     }
 
+    // Only the locked shares.
+
+    /// After every real holder has left, nothing is booked: it would stream to the dead
+    /// address (28-L-5). The tokens wait, and the next holder's checkpoint books them.
+    function testNothingIsBookedWhileOnlyTheLockedSharesExist() public {
+        _withdraw(curator, vault.balanceOf(curator));
+        assertEq(vault.totalSupply(), vault.MINIMUM_SHARES(), "only the locked shares");
+        _pay(address(coin), 1000e18);
+        assertEq(vault.owed(address(coin)), 0, "nothing booked");
+        assertEq(vault.feeOwed(address(coin)), 0, "and no fee");
+        assertGe(coin.balanceOf(address(vault)), 1000e18, "the tokens wait in the vault");
+        _deposit(bob, 1e24);
+        vault.harvest();
+        assertEq(vault.owed(address(coin)), 1000e18, "booked once there is a holder");
+    }
+
     // Streaming.
 
     function testRewardStreamsOverThePeriodAndStops() public {

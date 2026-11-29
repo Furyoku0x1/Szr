@@ -39,8 +39,10 @@ abstract contract AdminPart is ArbitrageLogic {
     }
 
     /// @notice Replaces the tokens a market counts profit in, most preferred first. Each
-    /// must be approved now. A pool keeps the token picked when it was tracked; a token
-    /// dropped here idles its pools until it is chosen again.
+    /// must be approved now. A pool keeps the token picked when it was tracked, which only
+    /// `arb` and `partnerOf` use: a swap in a pool is searched in every chosen token it can
+    /// reach, so a pool whose own token was not picked is still searched once one of its
+    /// tokens is chosen. A token dropped here idles the pools that have no other chosen token.
     function setTokens(uint256 id, address[] calldata assets) external onlyOwner(id) {
         if (id == SZR_MARKET) revert InvalidPool();
         if (assets.length > MAX_PROFIT_TOKENS) revert InvalidLimit();
@@ -191,7 +193,7 @@ abstract contract AdminPart is ArbitrageLogic {
     /// (see `_legLimit`), and a token that reports less than it holds fails swaps before a
     /// search in any market that routes through it.
     /// A pool whose hook's pricer is taken away later stays listed, which keeps the market's
-    /// `ask` above zero and its guards on, until the market's owner clears the pool with
+    /// wrapped-pool guards on, until the market's owner clears the pool with `untrack` or
     /// `setConnector`. It reads "no price" and is never planned until a pricer is set for the
     /// hook again.
     function setPricer(address wrapper, address pricer) external onlyOwner(SZR_MARKET) {

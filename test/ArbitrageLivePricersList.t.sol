@@ -75,7 +75,8 @@ contract ArbitrageLivePricersListTest is MarketsWorld {
         hook.setConnector(id, two, false);
         vm.stopPrank();
         assertEq(hook.wrappedPools(id).length, 0, "empty");
-        assertEq(hook.market(id).pricerGas, 0, "a plain market again");
+        // The owner's pricer gas is kept (28-L-2); the reserve below is what says it is plain.
+        assertEq(hook.market(id).pricerGas, 48_000, "kept for the next wrapped pool");
         assertEq(hook.minimumGasLimit(id), plain, "reserving what it did before");
     }
 
@@ -88,7 +89,7 @@ contract ArbitrageLivePricersListTest is MarketsWorld {
         assertEq(hook.wrappedPools(1).length, 1);
         hook.untrack(1, _id(away));
         assertEq(hook.wrappedPools(1).length, 0);
-        assertEq(hook.market(1).pricerGas, 0, "plain again");
+        assertEq(hook.market(1).pricerGas, 48_000, "kept for the next wrapped pool");
     }
 
     // ---------------------------------------------------------------------------------
