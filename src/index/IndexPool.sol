@@ -70,6 +70,12 @@ contract IndexPool is ERC20, ReentrancyGuard {
     uint256 public constant DONATION_RELEASE = 3 days;
     uint256 public constant MAX_HOOK_GAS = 8_000_000;
     uint256 public constant MIN_START_SHARES = 1e12;
+    /// The least growth index a pool may start at: below it the index is too coarse to show
+    /// a fee's growth. It is checked at `start` only: join and exit rounding move the index by
+    /// a wei, and a pool exited down to its dead shares is coarse again. That is enough, as
+    /// only IndexPositions reads the index, a harvest pays only the position's own owner, and
+    /// `maxLiquidity` bounds it.
+    uint256 public constant MIN_START_INDEX = 1e12;
     uint256 public constant OUTFLOW_WINDOW = 24 hours;
     uint256 public constant OUTFLOW_FLOOR = 70e16; // of balance per share at the window's start
     /// Gas kept back for the swap itself when the hook is first called. It only makes a
@@ -227,6 +233,8 @@ contract IndexPool is ERC20, ReentrancyGuard {
         }
         _mint(DEAD, DEAD_SHARES);
         _mint(msg.sender, shares - DEAD_SHARES);
+        // The pool is locked here, so its balances are read from what was just stored.
+        if (_growthIndex(amounts, shares) < MIN_START_INDEX) revert InvalidShares();
         emit Started(msg.sender, shares, amounts);
     }
 
@@ -415,9 +423,15 @@ contract IndexPool is ERC20, ReentrancyGuard {
     /// most 3.4e74, as is the final `divWad`'s product times 1e18: all under 2^256 (1.2e77).
     /// `lnWad` of B is 88.7e18 (ln 2^128), and times a weight below one it stays inside
     /// `expWad`'s 135e18 limit. `_pull` enforces the bound on every way in.
-    function growthIndex() external view returns (uint256 value) {
-        uint256 supply = _supply();
-        uint256[] memory current = balances();
+    function growthIndex() external view returns (uint256) {
+        return _growthIndex(balances(), _supply());
+    }
+
+    function _growthIndex(uint256[] memory current, uint256 supply)
+        internal
+        view
+        returns (uint256 value)
+    {
         value = 1e18;
         for (uint256 index; index < current.length; index++) {
             uint256 scaled = current[index] * scaleList[index];

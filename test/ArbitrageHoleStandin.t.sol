@@ -68,7 +68,9 @@ contract ArbitrageHoleStandinTest is HoleWorld {
         vm.recordLogs();
         (bool ok,) = _tinySwap();
         assertTrue(ok, "the swap passes at gasForSwap");
-        assertEq(_count(ArbitrageLogic.CycleFailed.selector), 1, "exactly one failed cycle");
+        // One in the search before the swap, and one in the search after it: the swap moved
+        // the pool, and a bench applies in a later search only at the price it was written at.
+        assertEq(_count(ArbitrageLogic.CycleFailed.selector), 2, "one failed cycle per search");
         assertTrue(_benched(), "and the pair is benched");
     }
 
@@ -81,7 +83,8 @@ contract ArbitrageHoleStandinTest is HoleWorld {
     /// A stand-in whose cycle is not sized (the walk is off) tries the whole gap first, so
     /// the second size, which is the same, is skipped. In an empty pool every try fails fast,
     /// so the tries run are the count: of the five sizes, the first, third, fourth and fifth.
-    /// The search after the swap finds the pair benched.
+    /// The swap moves the pool, so the search after it tries the pair again and runs its own
+    /// four.
     function testAStandInWithNoWalkDoesNotRepeatTheWholeGap() public {
         _empty();
         _probeInHook().setDeclineSizing(true);
@@ -95,7 +98,7 @@ contract ArbitrageHoleStandinTest is HoleWorld {
             if (accesses[index].data.length < 4) continue;
             if (bytes4(accesses[index].data) == CyclePart.execute.selector) tries++;
         }
-        assertEq(tries, 4, "four tries, not five");
+        assertEq(tries, 8, "four tries, not five, in each of the two searches");
     }
 
     // ----- spec test 6: more gas never fails one swap -----
@@ -247,6 +250,19 @@ contract ArbitrageHoleStandinTest is HoleWorld {
             probe.standInMade(venue, pool, others / 10 + 1, rate, true, true, 0), "just over"
         );
         assertFalse(probe.standInMade(venue, pool, others, rate, true, true, 0), "as deep");
+    }
+
+    /// The connecting pools' depth counts in the rest of the cycle (T03): a focus a tenth of
+    /// the venue's depth is thin next to the venue alone, but not next to a thin link.
+    function testAThinLinkMakesTheFocusAsDeepAsTheRest() public {
+        _build(0);
+        _unposition(centre - WIDTH, centre + WIDTH, BIG);
+        ArbitrageProbe probe = _probeInHook();
+        bytes32 venue = _id(mainPool);
+        uint256 others = probe.othersOf(venue);
+        uint256 depth = others / 20;
+        assertTrue(probe.standInVia(venue, _id(focus), depth, others * 100), "a deep link");
+        assertFalse(probe.standInVia(venue, _id(focus), depth, others / 100), "a thin link");
     }
 
     function testNoStandInOffTheStartPool() public {

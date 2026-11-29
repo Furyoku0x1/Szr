@@ -14,17 +14,18 @@ contract ArbitrageHoleKillsTest is ArbitrageHoleAheadTest {
         uint256 start = vm.snapshotState();
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 60));
         bool buying = _bench(_id(mainPool), true) != 0;
-        uint256 until = uint64(_bench(_id(mainPool), buying));
+        uint256 until = uint40(_bench(_id(mainPool), buying));
         assertGt(until, block.timestamp, "benched");
         vm.warp(until - 1);
         vm.recordLogs();
-        _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 120));
+        // `arb` leaves the price alone: a swap would move it, which frees any bench.
+        hook.arb(_id(focus));
         assertEq(_count(ArbitrageLogic.CycleFailed.selector), 0, "not offered while benched");
         vm.revertToState(start);
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 60));
         vm.warp(until);
         vm.recordLogs();
-        _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 120));
+        hook.arb(_id(focus));
         assertEq(_count(ArbitrageLogic.CycleFailed.selector), 1, "offered at its bench time");
     }
 }

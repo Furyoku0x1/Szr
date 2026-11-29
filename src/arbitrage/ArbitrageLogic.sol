@@ -183,6 +183,10 @@ abstract contract ArbitrageLogic {
     /// @dev The top bit of `Bench.gap`, set when the bench came from a stand-in. A real gap is
     /// under `MAX_EDGE`, so it never sets it.
     uint192 internal constant STANDIN_MARK = 1 << 191;
+    /// @dev The bit of `Bench.gap` below `STANDIN_MARK`, set when a bench was written over one
+    /// still in force: it then applies whatever the price does. A real gap is under `MAX_EDGE`
+    /// (2^62), so it never reaches either bit.
+    uint192 internal constant STICKY_MARK = 1 << 190;
     /// @dev A square-root price gap beyond this (a 16x price difference) is a broken or
     /// manipulated venue, not something to arbitrage.
     uint256 internal constant MAX_EDGE = 4e18;
@@ -209,6 +213,14 @@ abstract contract ArbitrageLogic {
     uint256 internal constant CENTRES_SLOT = uint256(keccak256("ArbitrageHook.centres"));
     /// @dev Where remembered venues are kept in transient storage, three words each.
     uint256 internal constant REMEMBER_SLOT = uint256(keccak256("ArbitrageHook.remembered"));
+    /// @dev Where, in transient storage, a number is kept that tells searches in one
+    /// transaction apart, and a flag that a bench was written under it. `_begin` raises the
+    /// number only if the flag is set, so a search that benches nothing costs one read.
+    /// `BENCHED_SLOT` is the base of the slots that hold, for each benched pair, the number
+    /// of the search that wrote its bench, plus one, so that an unwritten slot is nobody's.
+    uint256 internal constant EPOCH_SLOT = uint256(keccak256("ArbitrageHook.epoch"));
+    uint256 internal constant EPOCH_USED_SLOT = uint256(keccak256("ArbitrageHook.epochUsed"));
+    uint256 internal constant BENCHED_SLOT = uint256(keccak256("ArbitrageHook.benched"));
     /// @dev Where, in transient storage, a search over several books keeps what each book
     /// has earned and not yet been paid out, per token (`_credited`).
     uint256 internal constant CREDIT_SLOT = uint256(keccak256("ArbitrageHook.credited"));
@@ -294,9 +306,18 @@ abstract contract ArbitrageLogic {
     /// stand-in's bench has `STANDIN_MARK` set on top of its gap: it never blocks a real plan
     /// (the gap it guessed at is not one that was seen), but it blocks a stand-in unless that
     /// one's gap is `BENCH_ESCAPE` times wider, so forcing one failure at a small gap cannot
-    /// hide a larger one (27-M-2).
+    /// hide a larger one (27-M-2). `mark` is the low 24 bits of the square-root price of the
+    /// pool the pair is keyed on when it failed. The search that wrote a bench honours it
+    /// whatever the price does. In any later search it applies only while that pool's price
+    /// still has the same low bits: the gap was seen on the liquidity at that price, and once
+    /// the price has moved the cycle is a new one (a pool with deep liquidity on one side and
+    /// thin on the other would otherwise stay shut to the swap that moved it back). A bench
+    /// written over one still in force has `STICKY_MARK` set and ignores the price until
+    /// `until`, so a pair that keeps failing costs at most two failures per `BENCH_TIME`, not
+    /// one per price move. `until` fits a timestamp until the year 36,000.
     struct Bench {
-        uint64 until;
+        uint40 until;
+        uint24 mark;
         uint192 gap;
     }
 
@@ -1352,6 +1373,10 @@ abstract contract ArbitrageLogic {
 
     /// @dev Sets what lasts for one search only.
     function _begin(uint256 id) internal {
+        if (_recall(EPOCH_USED_SLOT) != 0) {
+            _keepInMind(EPOCH_SLOT, _recall(EPOCH_SLOT) + 1);
+            _keepInMind(EPOCH_USED_SLOT, 0);
+        }
         if (strained) strained = false;
         // `_askOf`, written out: this runs before every search.
         uint256 ask = markets[id].ask * ASK_UNIT;
@@ -1480,7 +1505,9 @@ abstract contract ArbitrageLogic {
     }
 
     /// @dev Takes the most profitable cycle first. A cycle that fails is set aside for
-    /// `BENCH_TIME`, so a broken venue costs one failure and cannot starve the others.
+    /// `BENCH_TIME`, so a broken venue costs one failure and cannot starve the others; one
+    /// that fails at every price costs at most one failure per search in which the pool's
+    /// price has moved since its last failure (see `Bench`).
     /// Profit stays as a credit with the pool manager and is retired once.
     /// @dev `capped` means the search is bounded by the hook's own gas allowance, not by
     /// the swap's gas. Lacking the gas to start its first cycle then just ends the search;
@@ -1762,10 +1789,33 @@ abstract contract ArbitrageLogic {
     function _bench(bytes32 poolId, Plan memory plan, bool aside) internal {
         emit CycleFailed(poolId, plan.venue);
         if (!aside) return;
-        benched[_pair(active, home, poolId, plan.venue, plan.buying)] = Bench(
-            uint64(block.timestamp + BENCH_TIME),
-            plan.standin ? uint192(plan.gap) | STANDIN_MARK : uint192(plan.gap)
-        );
+        bytes32 pair = _pair(active, home, poolId, plan.venue, plan.buying);
+        (uint160 price,,,) = poolManager.getSlot0(PoolId.wrap(poolId));
+        uint192 gap = uint192(plan.gap);
+        if (plan.standin) gap |= STANDIN_MARK;
+        // A bench written over one still in force is sticky.
+        if (block.timestamp < benched[pair].until) gap |= STICKY_MARK;
+        benched[pair] = Bench(uint40(block.timestamp + BENCH_TIME), uint24(price), gap);
+        _keepInMind(uint256(keccak256(abi.encode(BENCHED_SLOT, pair))), _recall(EPOCH_SLOT) + 1);
+        _keepInMind(EPOCH_USED_SLOT, 1);
+    }
+
+    /// @dev The gap of the bench in force on a pair, with `STANDIN_MARK` if it is a stand-in's,
+    /// or zero for none. The pool is only read when the bench is not this search's own.
+    function _benchedGap(bytes32 poolId, bytes32 venue, bool buying)
+        internal
+        view
+        returns (uint192)
+    {
+        bytes32 pair = _pair(active, home, poolId, venue, buying);
+        Bench memory bench = benched[pair];
+        if (block.timestamp >= bench.until) return 0;
+        if (bench.gap & STICKY_MARK != 0) return bench.gap & ~STICKY_MARK;
+        uint256 own = _recall(uint256(keccak256(abi.encode(BENCHED_SLOT, pair))));
+        if (own == _recall(EPOCH_SLOT) + 1) return bench.gap;
+        (uint160 price,,,) = poolManager.getSlot0(PoolId.wrap(poolId));
+        if (uint24(price) != bench.mark) return 0;
+        return bench.gap;
     }
 
     function _traded(address asset) internal view returns (bool) {
@@ -2691,11 +2741,8 @@ abstract contract ArbitrageLogic {
         // The bench is read after the depth test: both only return early, and most candidates
         // end at the depth test.
         // A bench of either kind blocks a stand-in unless its gap is wide enough to escape.
-        Bench memory bench =
-            benched[_pair(active, home, focus.id, candidate.venue, candidate.buying)];
-        if (block.timestamp < bench.until) {
-            if (candidate.gap / BENCH_ESCAPE < (bench.gap & ~STANDIN_MARK)) return;
-        }
+        uint192 held = _benchedGap(focus.id, candidate.venue, candidate.buying);
+        if (candidate.gap / BENCH_ESCAPE < (held & ~STANDIN_MARK)) return;
         if (!_hidden(focus, candidate.buying, _limit(focus, target))) return;
         _offer(best, focus, candidate, target, others, true);
     }
@@ -2932,13 +2979,10 @@ abstract contract ArbitrageLogic {
         // estimated just above it mostly returns just below, and fails at every size.
         if (score < uint256(minimumProfit[active][home]) * PLAN_MARGIN / 100) return true;
         if (!_outranks(best, standin, score)) return false;
-        Bench memory bench =
-            benched[_pair(active, home, focus.id, candidate.venue, candidate.buying)];
+        uint192 held = _benchedGap(focus.id, candidate.venue, candidate.buying);
         // A stand-in's bench (marked) never blocks a real plan.
-        if (block.timestamp < bench.until) {
-            if (bench.gap < STANDIN_MARK) {
-                if (gap / BENCH_ESCAPE < bench.gap) return false;
-            }
+        if (held < STANDIN_MARK) {
+            if (gap / BENCH_ESCAPE < held) return false;
         }
         // A stand-in takes the whole cycle's depth as the focus pool's own.
         uint256 own = standin ? depth : focus.depth;

@@ -122,46 +122,6 @@ contract IndexBalancerLowsTest is BalancerWorld {
 
     // ------------------------------------------------------------------ gaps
 
-    /// A balancer given a settings module or a planner built for another reader, or another
-    /// factory, is refused.
-    function testWrongModuleIsRefused() public {
-        IndexMetric metric = new IndexMetric(IMetricFactory(address(metricFactory)));
-        IndexMetric other = new IndexMetric(IMetricFactory(address(metricFactory)));
-        IndexPlanner planner_ = _planner(manager, factory, metric);
-        IndexSettings settings_ = new IndexSettings(manager, factory, other);
-        vm.expectRevert(IndexBalancerState.WrongModule.selector);
-        new IndexBalancer(manager, factory, metric, settings_, planner_);
-        IndexPoolFactory another =
-            new IndexPoolFactory(ISzrLiquidity(address(liquidity)), protocol);
-        IndexSettings elsewhere = new IndexSettings(manager, another, metric);
-        vm.expectRevert(IndexBalancerState.WrongModule.selector);
-        new IndexBalancer(manager, factory, metric, elsewhere, planner_);
-        IndexSettings ok = new IndexSettings(manager, factory, metric);
-        IndexPlanner wrong = _planner(manager, factory, other);
-        vm.expectRevert(IndexBalancerState.WrongModule.selector);
-        new IndexBalancer(manager, factory, metric, ok, wrong);
-        wrong = _planner(manager, another, metric);
-        vm.expectRevert(IndexBalancerState.WrongModule.selector);
-        new IndexBalancer(manager, factory, metric, ok, wrong);
-        wrong = _planner(IPoolManager(makeAddr("manager")), factory, metric);
-        vm.expectRevert(IndexBalancerState.WrongModule.selector);
-        new IndexBalancer(manager, factory, metric, ok, wrong);
-        assertGt(
-            address(new IndexBalancer(manager, factory, metric, ok, planner_)).code.length, 0
-        );
-    }
-
-    /// @dev A planner from its artifact, so that this test contract does not carry its
-    /// creation code.
-    function _planner(IPoolManager manager_, IndexPoolFactory factory_, IndexMetric metric_)
-        internal
-        returns (IndexPlanner)
-    {
-        return IndexPlanner(
-            deployCode("IndexPlanner.sol:IndexPlanner", abi.encode(manager_, factory_, metric_))
-        );
-    }
-
     /// Announcing the unit, routes or limits again restarts the day's wait.
     function testReannouncingRestartsTheWait() public {
         address coin = address(new IndexToken(18));

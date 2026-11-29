@@ -124,15 +124,14 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
         assertEq(_failures(), 0, "never attempted");
     }
 
-    /// A venue that looks like a real gap but cannot be traded fails, is set aside
-    /// for a while, and stops costing every later swap two failed attempts. The cycles
-    /// that do work still run in the meantime.
+    /// A venue that looks like a real gap but cannot be traded costs at most two failures in a
+    /// window: one in the first swap's search before it, and one in the search after it, at
+    /// the price the swap left. That second failure makes the bench sticky, so it holds
+    /// whatever the price does until it ends. The cycles that do work still run meanwhile.
     function testVenueThatFailsIsSetAsideNotRetried() public {
         PoolKey memory fake = _fakeVenue(21_960, 1e22);
         vm.recordLogs();
         _assertSaleBackrun(usdPool);
-        // Once for each pool the search was centred on: the pool traded and the one it
-        // moved on to.
         assertGt(_failures(), 0, "failed at first");
         // SZR looks cheap in the fake venue, so the failed cycle sells in the pool searched.
         assertGt(
@@ -140,12 +139,19 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
             block.timestamp,
             "set aside"
         );
+        vm.recordLogs();
         _trade(usdPool, address(usd), 50_000e18);
         _trade(usdPool, address(szr), 50_000e18);
-        assertEq(_failures(), 0, "not retried while set aside");
-        vm.warp(hook.benchedUntil(1, address(szr), _id(usdPool), _id(fake), false));
-        _trade(usdPool, address(usd), 50_000e18);
-        assertGt(_failures(), 0, "tried again afterwards");
+        assertEq(_failures(), 0, "not retried while set aside, whatever the price does");
+        uint256 until = hook.benchedUntil(1, address(szr), _id(usdPool), _id(fake), false);
+        vm.warp(until - 1);
+        vm.recordLogs();
+        hook.arb(_id(usdPool));
+        assertEq(_failures(), 0, "still set aside a second before it ends");
+        vm.warp(until);
+        vm.recordLogs();
+        hook.arb(_id(usdPool));
+        assertGt(_failures(), 0, "tried again at exactly its end");
     }
 
     /// A cycle whose estimate only just clears the smallest profit mostly returns a little

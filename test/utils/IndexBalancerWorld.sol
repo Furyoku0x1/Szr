@@ -116,8 +116,24 @@ contract BalancerHarness is IndexBalancer {
         return live[pool][token];
     }
 
+    /// Sets the pair's own bench, `take` taken and `pay` paid, as `_asideRefused` would.
+    function benchPair(address pool, address pay, address take, uint64 until, uint192 gap_)
+        external
+    {
+        benches[keccak256(abi.encode(pool, pay, take))] = Bench(until, gap_);
+    }
+
     function whole(Cycle memory cycle) external pure returns (uint256) {
         return _whole(cycle);
+    }
+
+    /// The sizes a cut-short candidate with `seed` is tried at.
+    function spread(Cycle memory cycle, uint256 seed)
+        external
+        pure
+        returns (uint256[4] memory)
+    {
+        return _spread(cycle, seed);
     }
 
     function mostTaken(Cycle memory cycle) external pure returns (uint256) {

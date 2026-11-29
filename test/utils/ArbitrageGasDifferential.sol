@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import { Vm } from "forge-std/Vm.sol";
 import { ArbitrageFuzzWorld } from "./ArbitrageFuzzWorld.sol";
-import { TestAsset } from "./TestAsset.sol";
+import { ArbitrageFuzzLog } from "./ArbitrageFuzzLog.sol";
 import { ArbitrageApi } from "../../src/arbitrage/ArbitrageApi.sol";
 import { ArbitrageHook } from "../../src/ArbitrageHook.sol";
 import { SearchManyPart } from "../../src/arbitrage/ArbitrageSearchMany.sol";
@@ -26,8 +26,16 @@ import { Currency } from "v4-core/types/Currency.sol";
 ///  - P1b: the swapper's output at the lowest gas, valued in the market's profit token at the
 ///    swapped pool's price after the full-gas swap, is at most `K` times the minimum profit
 ///    more than at full gas;
+///  - P1c, in `ArbitrageGasDifferentialArbTest`: an `arb` right after the lowest-gas swap finds
+///    at most `K` times the minimum profit more than after the full-gas swap;
 ///  - P2: no gas above the lowest passing one fails.
 /// The distribution of the P1b difference over every passing level is reported, not asserted.
+///
+/// P2 is not assumed when the lowest gas is found (docs/specs/hook-logic-tools-round2.md, T1):
+/// the bisection finds a passing level, a walk down in steps of 10k looks for a lower passing
+/// band under a failing one, and a dense sweep in 10k steps runs from the lowest to 600k above
+/// it and around `gasForSwap`. Every level above the lowest pass must pass; a failure whose
+/// swap costs more than `SWAP_GAS` on its own is tagged SWAPCOST and reported, not asserted.
 abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
@@ -35,6 +43,15 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     uint256 internal constant FULL = 32_000_000;
     uint256 internal constant LEVELS = 20;
     uint256 internal constant K = 2;
+    /// The dense sweep's step, and what the swap itself is allowed to cost before the hook's
+    /// own reserve is too small for it (the hook's `SWAP_GAS`).
+    string internal constant HARNESS_OUT = "the harness is out of gas";
+    uint256 internal constant STEP = 10_000;
+    uint256 internal constant SWAP_GAS = 800_000;
+    /// Whether the world being run gets the dense sweep (see the loop in the test).
+    bool internal dense;
+    /// How far below the bisection's answer `_lowest` walks, in steps of `STEP`.
+    uint256 internal lowestWindow = 600_000;
 
     /// What one swap at one gas did.
     struct Outcome {
@@ -51,6 +68,14 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         uint256 failedBefore;
         /// Covered units of the search before the swap: cycles, failed cycles and follows.
         uint256 units;
+        /// `units` without a pending follow past the hook's required three: a search that has
+        /// covered three units stops quietly, so a follow after them is not known to have run.
+        uint256 covered;
+        /// The same count for the search after the swap, which also ends on a pending follow.
+        uint256 afterUnits;
+        /// Bit `n` is set when the run's covered unit number `n` (counting from zero) was a
+        /// follow seen in the events.
+        uint256 followed;
         /// The run made a multi-book search (`searchMany`); looked for only when asked.
         bool many;
     }
@@ -65,6 +90,14 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         bool multi;
         /// The full-gas run made a multi-book search (`searchMany`).
         bool many;
+        /// An outside market's world, which always counts in more than one token.
+        bool outside;
+        /// The shapes of T2 and T3 the generator drew.
+        bool edge;
+        bool costly;
+        bool layered;
+        bool ethHome;
+        bool twoTokens;
         bool e1;
         bool e2;
         /// The full-gas search before the swap used all `MAX_ROUNDS` rounds, so the swapper's
@@ -78,6 +111,11 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         uint256 p1a;
         uint256 p1b;
         uint256 p2;
+        /// P2 failures whose swap costs more than `SWAP_GAS` alone (tag SWAPCOST): reported.
+        uint256 p2Tagged;
+        uint256 swapCost;
+        uint256 bandFirst;
+        uint256 bandLast;
         int256 worst;
         string tags;
         string text;
@@ -111,6 +149,9 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     }
 
     function _call(Swap memory swap, uint256 gas) internal returns (bool ok) {
+        // A call is given at most 63/64 of what is left, and a swap that got less than it was
+        // asked for would look like a P2 failure. The world is dropped instead.
+        require(gasleft() / 64 * 63 > gas + 1_000_000, HARNESS_OUT);
         PoolSwapTest.TestSettings memory settings;
         IPoolManager.SwapParams memory params = IPoolManager.SwapParams(
             swap.zeroForOne,
@@ -136,58 +177,161 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         if (diff) vm.startStateDiffRecording();
         address output =
             Currency.unwrap(swap.zeroForOne ? swap.pool.currency1 : swap.pool.currency0);
-        uint256 before = TestAsset(output).balanceOf(address(this));
+        uint256 before = _balance(output);
         _coolAll(swap.pool);
         vm.recordLogs();
         out.ok = _call(swap, gas);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         if (diff) out.many = _searchedMany(vm.stopAndReturnStateDiff());
         if (!out.ok) return out;
-        out.gain = int256(TestAsset(output).balanceOf(address(this))) - int256(before);
+        out.gain = int256(_balance(output)) - int256(before);
         (out.root,,,) = manager.getSlot0(swap.pool.toId());
-        _firstCycle(logs, out);
+        _firstCycle(logs, out, _members(swap));
+    }
+
+    /// The venues each chosen token's book can hold (its groups' leaders), to tell the books of
+    /// a multi-book search apart: `Arbitraged` carries no token. SZR's market has one book, and
+    /// an empty list there stands for every venue.
+    function _members(Swap memory swap) internal view returns (bytes32[][] memory members) {
+        if (swap.market == 1) return new bytes32[][](1);
+        address[] memory chosen = hook.tokensOf(swap.market);
+        members = new bytes32[][](chosen.length);
+        for (uint256 token; token < chosen.length; token++) {
+            address[] memory partners = hook.groupsOf(swap.market, chosen[token]);
+            bytes32[] memory all = new bytes32[](partners.length * 3);
+            uint256 count;
+            for (uint256 group; group < partners.length; group++) {
+                bytes32[] memory list =
+                    hook.leadersOf(swap.market, chosen[token], partners[group]);
+                for (uint256 index; index < list.length; index++) {
+                    all[count++] = list[index];
+                }
+            }
+            assembly ("memory-safe") {
+                mstore(all, count)
+            }
+            members[token] = all;
+        }
+    }
+
+    function _isMember(bytes32[] memory list, bytes32 venue) internal pure returns (bool) {
+        // No list (SZR's market) or a venue that is Core: any book may hold it.
+        if (list.length == 0) return true;
+        if (venue == bytes32(0)) return true;
+        for (uint256 index; index < list.length; index++) {
+            if (list[index] == venue) return true;
+        }
+        return false;
+    }
+
+    /// Where each book's search stands: its centre, and the venue of its last cycle.
+    struct Track {
+        bytes32[] centre;
+        bytes32[] last;
+    }
+
+    /// Which book a cycle belongs to, and whether it follows an earlier cycle of that book: its
+    /// centre is the venue the book last traded against. A book's first cycle sets its centre.
+    function _attribute(
+        Track memory track,
+        bytes32[][] memory members,
+        bytes32 centre,
+        bytes32 venue
+    ) internal pure returns (bool follows) {
+        uint256 count = track.centre.length;
+        uint256 pick = count;
+        // A book already centred here, then one that last traded against this pool, then a
+        // book not yet started: the first that holds the venue.
+        for (uint256 index; index < count; index++) {
+            if (!_isMember(members[index], venue)) continue;
+            if (track.centre[index] == centre) {
+                pick = index;
+                break;
+            }
+        }
+        if (pick == count) {
+            for (uint256 index; index < count; index++) {
+                if (!_isMember(members[index], venue)) continue;
+                if (track.last[index] != centre) continue;
+                pick = index;
+                follows = true;
+                break;
+            }
+        }
+        if (pick == count) {
+            for (uint256 index; index < count; index++) {
+                if (!_isMember(members[index], venue)) continue;
+                if (track.centre[index] != bytes32(0)) continue;
+                pick = index;
+                break;
+            }
+        }
+        // Nothing fits (a book the world did not list): the first book, moved.
+        if (pick == count) pick = 0;
+        track.centre[pick] = centre;
+        track.last[pick] = venue;
     }
 
     /// What the hook did around the swapper's own swap: its first cycle before it, and how
-    /// many cycles ran before and after it, and how many failed.
-    function _firstCycle(Vm.Log[] memory logs, Outcome memory out) internal view {
+    /// many cycles ran before and after it, and how many failed. Covered units are counted as
+    /// the hook counts them: cycles tried before the swap, failed ones too, and follows (a
+    /// cycle whose centre is the last venue of that book's previous cycle). A follow that finds
+    /// nothing leaves no event, so a cycle against a pool that is the last one of its phase
+    /// counts one pending follow, as `_seen` of the liveness handler does.
+    function _firstCycle(Vm.Log[] memory logs, Outcome memory out, bytes32[][] memory members)
+        internal
+        view
+    {
         bytes32 swapper32 = bytes32(uint256(uint160(address(swapper))));
         bool filled;
-        // A follow emits nothing: a new centre in the events is one. A follow that ends the
-        // search, with no cycle after it, is not counted: the search may have stopped for gas.
-        bytes32 centre;
+        bool pending;
+        Track memory track = Track(new bytes32[](members.length), new bytes32[](members.length));
         for (uint256 index; index < logs.length; index++) {
             Vm.Log memory entry = logs[index];
             if (entry.emitter == address(manager)) {
                 if (entry.topics[0] == IPoolManager.Swap.selector) {
                     if (entry.topics[2] == swapper32) {
+                        out.covered = out.units;
+                        if (pending) {
+                            out.followed |= 1 << out.units;
+                            out.units++;
+                            if (out.covered < 3) out.covered++;
+                        }
+                        pending = false;
                         filled = true;
+                        track =
+                            Track(new bytes32[](members.length), new bytes32[](members.length));
                     }
                 }
             }
             if (entry.emitter != address(hook)) continue;
             if (entry.topics[0] == ArbitrageLogic.CycleFailed.selector) {
                 out.failed++;
-                if (!filled) {
-                    out.failedBefore++;
-                    out.units++;
-                }
+                if (filled) out.afterUnits++;
+                else out.failedBefore++;
+                if (!filled) out.units++;
             }
             if (entry.topics[0] != ArbitrageLogic.Arbitraged.selector) continue;
+            bool follows = _attribute(track, members, entry.topics[1], entry.topics[2]);
+            pending = entry.topics[2] != bytes32(0);
             if (filled) {
                 out.afterwards++;
+                out.afterUnits += follows ? 2 : 1;
                 continue;
             }
             out.before++;
-            out.units++;
-            if (entry.topics[1] != centre) {
-                if (centre != bytes32(0)) out.units++;
-                centre = entry.topics[1];
+            if (follows) {
+                out.followed |= 1 << out.units;
+                out.units++;
             }
+            out.units++;
             if (out.first) continue;
             out.first = true;
             out.venue = entry.topics[2];
             (out.buying, out.profit) = abi.decode(entry.data, (bool, uint256));
+        }
+        if (pending) {
+            if (filled) out.afterUnits++;
         }
     }
 
@@ -222,8 +366,11 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         vm.revertToState(snapshot);
     }
 
-    /// The least gas, to within a sixty-fourth, at which the swap passes.
-    function _lowest(Swap memory swap) internal returns (uint256) {
+    /// A level the bisection found passing, then a walk down in steps of 10k over a fixed
+    /// window of 600k: the lowest pass is the lowest passing level seen. The bisection assumes
+    /// P2; the walk finds a lower passing band under a failing one, however wide the failing
+    /// stretch between them.
+    function _lowest(Swap memory swap) internal returns (uint256 gas) {
         uint256 lo = 150_000;
         uint256 hi = FULL;
         while (hi - lo > hi / 64) {
@@ -231,7 +378,11 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
             if (_passes(swap, mid)) hi = mid;
             else lo = mid;
         }
-        return hi;
+        gas = hi;
+        for (uint256 down = STEP; down <= lowestWindow; down += STEP) {
+            if (hi < 150_000 + down) break;
+            if (_passes(swap, hi - down)) gas = hi - down;
+        }
     }
 
     function _level(uint256 low, uint256 index) internal pure returns (uint256) {
@@ -251,12 +402,18 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         report.tags = tags;
         report.e1 = tagE1;
         report.e2 = tagE2;
+        report.edge = tagEdge;
+        report.costly = tagCostly;
+        report.layered = tagLayered;
+        report.ethHome = tagEthHome;
+        report.twoTokens = tagTwoTokens;
         report.multi = swap.kind != 0;
+        report.outside = swap.market != 1;
         uint256 world = vm.snapshotState();
         Outcome memory full = this.runOnce(swap, FULL, true);
         report.many = full.many;
         vm.revertToState(world);
-        report.e7 = full.before + full.failedBefore >= hook.MAX_ROUNDS();
+        report.e7 = full.units >= hook.MAX_ROUNDS();
         if (!full.ok) {
             report.skipped = 3;
             return report;
@@ -266,33 +423,91 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         report.low = _lowest(swap);
         Outcome memory low = _run(swap, report.low);
         vm.revertToState(world);
-        report.e8 = full.units > 3 && low.units == 3;
+        report.e8 = full.units > 3 && low.covered == 3;
         report.passes = 1;
         _p1a(full, low, report);
         _p1b(swap, full, low, minimum, report);
         _sweep(swap, full, world, report);
-        if (report.p1a + report.p1b + report.p2 == 0) return report;
+        _tagSwapCost(swap, minimum, world, report);
+        if (report.p1a + report.p1b + report.p2 + report.p2Tagged == 0) return report;
         report.text = string.concat(report.text, _replayText(seed, adv, real, mode));
     }
 
-    /// Gas from the lowest up to full: each must pass, and each one's gain is tallied.
+    /// One level above the lowest pass: it must pass, and its gain is tallied.
+    function _check(
+        Swap memory swap,
+        uint256 gas,
+        Outcome memory full,
+        uint256 world,
+        Report memory report
+    ) internal {
+        if (gas <= report.low) return;
+        if (gas > FULL) return;
+        Outcome memory step = _run(swap, gas);
+        vm.revertToState(world);
+        if (!step.ok) {
+            if (report.p2 == 0) report.bandFirst = gas;
+            if (gas < report.bandFirst) report.bandFirst = gas;
+            if (gas > report.bandLast) report.bandLast = gas;
+            report.p2++;
+            return;
+        }
+        report.passes++;
+        int256 gain = _value(swap, step.gain - full.gain, full.root);
+        if (gain > report.worst) report.worst = gain;
+    }
+
+    /// Gas from the lowest up to full: the log-spaced levels, and, in a dense world, every 10k
+    /// from the lowest to 600k above it and from 300k under `gasForSwap` to 600k over it.
     function _sweep(Swap memory swap, Outcome memory full, uint256 world, Report memory report)
         internal
     {
         for (uint256 index = 1; index <= LEVELS; index++) {
-            uint256 gas = _level(report.low, index);
-            Outcome memory step = _run(swap, gas);
-            vm.revertToState(world);
-            if (!step.ok) {
-                report.p2++;
-                report.text =
-                    string.concat(report.text, "P2: fails at ", vm.toString(gas), ". ");
-                continue;
-            }
-            report.passes++;
-            int256 gain = _value(swap, step.gain - full.gain, full.root);
-            if (gain > report.worst) report.worst = gain;
+            _check(swap, _level(report.low, index), full, world, report);
         }
+        if (!dense) return;
+        uint256 top = report.low + 600_000;
+        for (uint256 gas = report.low + STEP; gas <= top; gas += STEP) {
+            _check(swap, gas, full, world, report);
+        }
+        uint256 reserve = hook.gasForSwap(swap.market);
+        uint256 from = reserve > 300_000 ? reserve - 300_000 : 0;
+        // What the first range covered is not run twice.
+        if (from <= top) from = top + STEP;
+        for (uint256 gas = from; gas <= reserve + 600_000; gas += STEP) {
+            _check(swap, gas, full, world, report);
+        }
+    }
+
+    /// What the swap costs alone, with the market switched off, measured for a costly world
+    /// and for any with a P2 failure. A failure in a swap that costs more than the hook's
+    /// `SWAP_GAS` reserve is tagged SWAPCOST, not asserted.
+    function _tagSwapCost(
+        Swap memory swap,
+        uint256 minimum,
+        uint256 world,
+        Report memory report
+    ) internal {
+        if (report.p2 == 0) {
+            if (!report.costly) return;
+        }
+        uint64 edge = hook.market(swap.market).minimumEdge;
+        if (swap.market != 1) vm.prank(team);
+        hook.setLimits(swap.market, swap.home, 0, uint128(minimum), edge);
+        _coolAll(swap.pool);
+        uint256 start = gasleft();
+        _call(swap, FULL);
+        report.swapCost = start - gasleft();
+        vm.revertToState(world);
+        if (report.p2 == 0) return;
+        report.text = string.concat(
+            report.text,
+            ArbitrageFuzzLog.band(report.bandFirst, report.bandLast, report.p2, report.swapCost)
+        );
+        if (report.swapCost <= SWAP_GAS) return;
+        report.p2Tagged = report.p2;
+        report.p2 = 0;
+        report.text = string.concat(report.text, "SWAPCOST. ");
     }
 
     function _searchedMany(Vm.AccountAccess[] memory accesses) internal view returns (bool) {
@@ -313,12 +528,7 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         if (same) same = _within(low.profit, full.profit);
         if (same) return;
         report.p1a++;
-        report.text = string.concat(
-            report.text,
-            "P1a: the first cycle differs at the lowest gas ",
-            vm.toString(report.low),
-            ". "
-        );
+        report.text = string.concat(report.text, ArbitrageFuzzLog.p1a(report.low));
     }
 
     function _p1b(
@@ -334,21 +544,12 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         report.p1b++;
         report.text = string.concat(
             report.text,
-            "P1b: the swapper keeps ",
-            vm.toString(gain),
-            " against a minimum of ",
-            vm.toString(minimum),
-            " at gas ",
-            vm.toString(report.low),
-            "; cycles before the swap: ",
-            vm.toString(full.before),
-            " at full gas, ",
-            vm.toString(low.before),
-            " at the lowest; after it: ",
-            vm.toString(full.afterwards),
-            " and ",
-            vm.toString(low.afterwards),
-            ". "
+            ArbitrageFuzzLog.p1b(
+                gain,
+                minimum,
+                report.low,
+                [full.before, low.before, full.afterwards, low.afterwards]
+            )
         );
     }
 
@@ -362,18 +563,6 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         pure
         returns (string memory)
     {
-        return string.concat(
-            "\nREPLAY (paste into ",
-            mode,
-            "):\n    function testReplay",
-            vm.toString(seed),
-            "() public { _replay(",
-            vm.toString(seed),
-            ", ",
-            adv ? "true" : "false",
-            ", ",
-            real ? "true" : "false",
-            "); }\n"
-        );
+        return ArbitrageFuzzLog.replay(seed, adv, real, mode);
     }
 }

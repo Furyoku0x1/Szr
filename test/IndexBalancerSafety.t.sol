@@ -6,7 +6,7 @@ import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexBalancer } from "../src/index/IndexBalancer.sol";
 import { IndexBalancerState } from "../src/index/IndexBalancerState.sol";
-import { Cycle } from "../src/index/IndexSizer.sol";
+import { Cycle, IndexSizer } from "../src/index/IndexSizer.sol";
 import { IndexToken, MockIndexHook } from "./utils/IndexWorld.sol";
 import {
     BalancerWorld,
@@ -268,6 +268,31 @@ contract IndexBalancerSafetyTest is BalancerWorld {
             address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
         );
         assertEq(_measure("five tries failing at the donation"), 0, "five tries");
+        _assertClean(pool);
+    }
+
+    /// Four rising tries that each run the whole cycle and fail at the donation: a sizing
+    /// that fails leaves the candidate cut short with no seed, so the fractions are tried
+    /// smallest first. Each uses far less than its stipend, so none stops the tries; this is
+    /// not the worst case, which `IndexBalancerFallbackSizes.t.sol` measures. As a keeper's
+    /// call and as the pool's own `beforeSwap` with 5,200,000 gas.
+    function testGasOfFourRisingTriesFailingAtTheDonation() public {
+        _gapped(1.05e18, DEEP, 0);
+        vm.mockCallRevert(
+            address(balancer.sizer()), abi.encodeWithSelector(IndexSizer.size.selector), "no"
+        );
+        vm.mockCallRevert(
+            address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+        );
+        vm.expectCall(
+            address(balancer), abi.encodeWithSelector(IndexBalancer.attempt.selector), 8
+        );
+        assertEq(_measure("four rising tries failing at the donation"), 0, "four tries");
+        _cool();
+        vm.prank(address(pool));
+        uint256 before = gasleft();
+        balancer.beforeSwap{ gas: 5_200_000 }(address(this), token, unit);
+        console.log("four rising tries failing, beforeSwap", before - gasleft());
         _assertClean(pool);
     }
 

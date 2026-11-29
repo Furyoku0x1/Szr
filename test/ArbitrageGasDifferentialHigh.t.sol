@@ -10,13 +10,4 @@ contract ArbitrageGasDifferentialHighTest is ArbitrageGasDifferentialTest {
     function _newAsset() internal override returns (TestAsset) {
         return _highAsset();
     }
-
-    /// The replays are pinned in the low-address worlds; this contract builds others.
-    function testReplay1940FollowCountsAsACoveredCycle() public pure override { }
-
-    function testReplay2128ThreeCyclesAreRequired() public pure override { }
-
-    function testReplay3566ThreeCyclesAreRequired() public pure override { }
-
-    function testReplayE8() public pure override { }
 }

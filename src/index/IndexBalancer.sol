@@ -36,7 +36,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
 
-    uint256 public constant TRIES = 5; // the walk's size, the whole gap, 1/2, 1/4, 1/8
+    /// With a first size: it, the whole gap, 1/2, 1/4, 1/8. Cut short with a seed `s`: four
+    /// sizes spread by ratio from 2s to the whole gap. Cut short with none: 1/8, 1/4, 1/2,
+    /// the whole gap. The last two run smallest first, in `_rising`.
+    uint256 public constant TRIES = 5;
+    /// @dev Marks a `spend` the plan left as a seed for the fallback sizes, not a size.
+    uint256 internal constant SEED = 1 << 255;
     uint256 public constant BENCH_TIME = 3 minutes;
     uint256 public constant MAX_SHARE = IndexCycle.MAX_SHARE; // of a balance, in one cycle
 
@@ -139,13 +144,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     function beforeSwap(address sender, address tokenIn, address tokenOut) external {
-        _enter(msg.sender, tokenIn, tokenOut, BEFORE, sender);
+        _enter(msg.sender, tokenIn, tokenOut, BEFORE, sender, type(uint256).max);
     }
 
     function afterSwap(address sender, address tokenIn, address tokenOut, uint256, uint256)
         external
     {
-        _enter(msg.sender, tokenIn, tokenOut, AFTER, sender);
+        _enter(msg.sender, tokenIn, tokenOut, AFTER, sender, type(uint256).max);
     }
 
     /// Balances one pair of `pool` now. Anyone may call it; it pays the caller nothing.
@@ -153,7 +158,29 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         external
         returns (uint256 profit)
     {
-        return _enter(pool, tokenA, tokenB, KEEPER, address(0));
+        return _enter(pool, tokenA, tokenB, KEEPER, address(0), type(uint256).max);
+    }
+
+    /// Balances every pair of `pool` now, one after another. Anyone may call it; it pays the
+    /// caller nothing. `balanced` counts the pairs a cycle paid on.
+    /// @dev Each pair gets at most the pool's `hookGas`, what a hooked swap would give it,
+    /// so a pair that burns its allowance leaves the pairs after it theirs.
+    /// ponytail: one pass in list order; add a start index if a pool's sweep outgrows a
+    /// transaction.
+    function sweep(address pool) external returns (uint256 balanced) {
+        if (_entered()) return 0;
+        if (!factory.isPool(pool)) return 0;
+        if (IndexPool(pool).hook() != address(this)) return 0;
+        address[] memory list = IndexPool(pool).tokens();
+        uint256 cap = IndexPool(pool).hookGas();
+        for (uint256 first; first < list.length; first++) {
+            for (uint256 second = first + 1; second < list.length; second++) {
+                if (gasleft() < ENTRY_GAS) return balanced;
+                uint256 profit =
+                    _enter(pool, list[first], list[second], KEEPER, address(0), cap);
+                if (profit != 0) balanced++;
+            }
+        }
     }
 
     /// @dev The work of one call, run as a call to itself so that whatever goes wrong inside
@@ -213,7 +240,11 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             // so nothing is set aside, as when the tries run short.
             if (short) return (0, false, address(0));
             // The first try's size travels in `spend`, which each try then sets for itself.
-            cycle.spend = first;
+            // A candidate whose walk was cut short under `minimumProfit` comes with the
+            // walk's size in `spend` instead: a seed for the fallback sizes, never a try of
+            // its own, marked as one.
+            if (first != 0) cycle.spend = first;
+            if (first == 0) cycle.spend = cycle.spend == 0 ? 0 : cycle.spend | SEED;
         }
         bytes32 pair = keccak256(abi.encode(pool, cycle.pay, cycle.take));
         if (!_worthTrying(cycle, width, pair)) {
@@ -391,10 +422,14 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// @dev The caller check and the re-entry flag, then the work in a call to itself whose
     /// failure is ignored. The one thing that can make it revert is a pool manager short of
     /// what it owes the balancer before a swap: then the pool refuses the swap.
-    function _enter(address pool, address tokenA, address tokenB, uint256 kind, address sender)
-        internal
-        returns (uint256 profit)
-    {
+    function _enter(
+        address pool,
+        address tokenA,
+        address tokenB,
+        uint256 kind,
+        address sender,
+        uint256 cap
+    ) internal returns (uint256 profit) {
         bool busy = _entered();
         if (busy) {
             if (kind != BEFORE) return 0;
@@ -408,7 +443,9 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (gasleft() < ENTRY_GAS) return 0;
         _setEntered(1);
         bool drained;
-        try this.run{ gas: gasleft() - EXIT_GAS }(pool, tokenA, tokenB, kind, sender) returns (
+        uint256 allowance = gasleft() - EXIT_GAS;
+        if (allowance > cap) allowance = cap;
+        try this.run{ gas: allowance }(pool, tokenA, tokenB, kind, sender) returns (
             uint256 earned, bool short
         ) {
             (profit, drained) = (earned, short);
@@ -454,15 +491,23 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (resync != address(0)) poolManager.sync(Currency.wrap(resync));
     }
 
-    /// @dev The walk's size, which the plan left in `spend`, then the whole gap, a half, a
-    /// quarter and an eighth, each a call that is undone unless it pays, in the manner of the
-    /// arbitrage hook's `_attempt`. `aside` is false when the failure may have been for want
-    /// of gas. A pool manager that could not pay what it owed stops the tries, as no smaller
-    /// size changes that; so does a Metric pool that would not trade. Both are recorded in
-    /// `lastDrained` and `lastRefused`.
+    /// @dev With a first size, which the plan left in `spend`: that size, then the whole
+    /// gap, a half, a quarter and an eighth. Cut short with a seed, marked in `spend`: sizes
+    /// spread from twice the seed to the whole gap, smallest first. Cut short with no seed:
+    /// the fractions, smallest first. Each try is a call that is undone unless it pays, in
+    /// the manner of the arbitrage hook's `_attempt`. `aside` is false when the failure may
+    /// have been for want of gas. A pool manager that could not pay what it owed stops the
+    /// tries, as no smaller size changes that; so does a Metric pool that would not trade.
+    /// Both are recorded in `lastDrained` and `lastRefused`.
     function _tries(Cycle memory cycle) internal returns (uint256, bool aside) {
+        if (cycle.spend & SEED != 0) {
+            return _rising(cycle, _spread(cycle, cycle.spend & ~SEED));
+        }
         uint256 whole = _whole(cycle);
         uint256 first = cycle.spend;
+        // The walk said nothing of the best size: dust that makes large sizes dear must not
+        // starve the small ones, so the smallest goes first.
+        if (first == 0) return _rising(cycle, [whole >> 3, whole >> 2, whole >> 1, whole]);
         uint256 total = gasleft() > END_GAS ? gasleft() - END_GAS : 0;
         uint256 budget = total;
         bool smallest;
@@ -494,6 +539,63 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             if (stipend == total / 2) smallest = true;
         }
         return (0, aside);
+    }
+
+    /// @dev Four sizes spread evenly by ratio from twice a cut-short walk's size up to the
+    /// whole gap: the walk stopped short of the best size, so the best lies above it, but how
+    /// far above it the walk cannot say.
+    function _spread(Cycle memory cycle, uint256 seed)
+        internal
+        pure
+        returns (uint256[4] memory sizes)
+    {
+        uint256 whole = _whole(cycle);
+        sizes[3] = whole;
+        // Twice the seed at least the whole: the whole alone. Checked before doubling, so
+        // the doubling cannot overflow.
+        if (seed > whole / 2) return sizes;
+        uint256 low = seed * 2;
+        if (low == 0) return sizes;
+        uint256 ratio = FixedPointMathLib.cbrtWad(FixedPointMathLib.fullMulDiv(whole, WAD, low));
+        sizes[0] = low;
+        sizes[1] = FixedPointMathLib.fullMulDiv(low, ratio, WAD);
+        sizes[2] = FixedPointMathLib.fullMulDiv(sizes[1], ratio, WAD);
+        // Rounding may move a size a wei past its neighbour: they stay in order, and none is
+        // above the whole.
+        if (sizes[1] < low) sizes[1] = low;
+        if (sizes[2] < sizes[1]) sizes[2] = sizes[1];
+        if (sizes[1] > whole) sizes[1] = whole;
+        if (sizes[2] > whole) sizes[2] = whole;
+    }
+
+    /// @dev `sizes`, smallest first, each a call undone unless it pays, a size equal to the
+    /// one before it skipped. A try that used nearly all its stipend may have run out of gas,
+    /// and every larger size costs more: the tries stop there and nothing is set aside.
+    function _rising(Cycle memory cycle, uint256[4] memory sizes)
+        internal
+        returns (uint256, bool)
+    {
+        uint256 total = gasleft() > END_GAS ? gasleft() - END_GAS : 0;
+        uint256 budget = total;
+        uint256 last;
+        for (uint256 index; index < sizes.length; index++) {
+            if (budget < ATTEMPT_GAS) return (0, false);
+            uint256 amount = sizes[index];
+            if (amount == 0) continue;
+            if (amount == last) continue;
+            last = amount;
+            uint256 stipend = budget < total / 2 ? budget : total / 2;
+            cycle.spend = amount;
+            uint256 available = gasleft();
+            uint256 profit = _try(cycle, stipend);
+            if (profit != 0) return (profit, false);
+            if (lastDrained) return (0, false);
+            if (lastRefused != address(0)) return (0, false);
+            uint256 used = available - gasleft();
+            budget = used < budget ? budget - used : 0;
+            if (used >= stipend - stipend / 16) return (0, false);
+        }
+        return (0, true);
     }
 
     /// @dev One try, undone unless it pays. A pool manager short of what it owes, or a

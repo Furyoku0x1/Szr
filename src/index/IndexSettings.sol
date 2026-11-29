@@ -19,6 +19,12 @@ contract IndexSettings is IndexBalancerState {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
+    /// How long a ready change may still be applied: past it the change is stale, and its
+    /// creator must announce it again, with the full `CHANGE_DELAY` before it.
+    uint256 public constant APPLY_WINDOW = 7 days;
+
+    error Expired();
+
     constructor(IPoolManager poolManager_, IndexPoolFactory factory_, IndexMetric metric_)
         IndexBalancerState(poolManager_, factory_, metric_)
     { }
@@ -130,6 +136,7 @@ contract IndexSettings is IndexBalancerState {
         uint256 ready = routesReadyAt[pool][token];
         if (ready == 0) revert NothingPending();
         if (block.timestamp < ready) revert NotReady();
+        if (block.timestamp > ready + APPLY_WINDOW) revert Expired();
         uint256[] memory words = pending[pool][token];
         address unit = units[pool];
         if (unit == address(0)) revert UnitNotSet();
@@ -168,6 +175,7 @@ contract IndexSettings is IndexBalancerState {
         uint256 ready = unitReadyAt[pool];
         if (ready == 0) revert NothingPending();
         if (block.timestamp < ready) revert NotReady();
+        if (block.timestamp > ready + APPLY_WINDOW) revert Expired();
         address unit = unitPending[pool];
         units[pool] = unit;
         delete unitPending[pool];
@@ -184,6 +192,7 @@ contract IndexSettings is IndexBalancerState {
         uint256 ready = limitReadyAt[pool];
         if (ready == 0) revert NothingPending();
         if (block.timestamp < ready) revert NotReady();
+        if (block.timestamp > ready + APPLY_WINDOW) revert Expired();
         Limits memory limits = limitPending[pool];
         limitSet[pool] = limits;
         delete limitPending[pool];

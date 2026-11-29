@@ -128,7 +128,9 @@ abstract contract SizingShapes is SizingWorld {
     function _assertRestDeclined(Result memory result) internal pure {
         assertEq(result.tries, 1, "declined cycles make no tries");
         assertEq(result.cycles, 1, "one cycle earned");
-        assertEq(result.failed, 2, "and the two that followed failed without a try");
+        // One more than the two that followed the earning cycle: the pair the search before
+        // the swap set aside is tried again once the swap has moved the price.
+        assertEq(result.failed, 3, "and the three that failed did so without a try");
     }
 
     /// One thick range past the price and nothing beyond it, so there is no backstop. A
@@ -161,7 +163,9 @@ abstract contract SizingShapes is SizingWorld {
         Result memory result = _measure(spec);
         assertEq(result.ranOut, 0, "a cheap failure is not a try that ran out");
         assertEq(result.cycles, 0, "no size fits in the one range");
-        assertEq(result.failed, 1, "the cycle failed once");
+        // Once in the search before the swap and once in the search after it, which finds the
+        // price moved.
+        assertEq(result.failed, 2, "the cycle failed once in each search");
         uint256 until = hook.benchedUntil(
             1, address(szr), _id(usdPool), result.plans[0].venue, result.plans[0].buying
         );

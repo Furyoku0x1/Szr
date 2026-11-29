@@ -106,6 +106,24 @@ contract MockBinPool is IMetricPool {
         askNothing = on;
     }
 
+    /// Set, the pool sends nothing and tells the callback so, while still asking to be paid
+    /// the full input: a hostile pool.
+    bool public sendNothing;
+
+    function setSendNothing(bool on) external {
+        sendNothing = on;
+    }
+
+    /// Set, the pool sends its output and never calls back, so it asks for nothing.
+    bool public skipCallback;
+    /// Set, `swap` reports nothing taken in, or nothing paid out, though it traded in full.
+    bool public lieTaken;
+    bool public liePaid;
+
+    function setLies(bool skip, bool taken_, bool paid_) external {
+        (skipCallback, lieTaken, liePaid) = (skip, taken_, paid_);
+    }
+
     /// Set, `swap` reverts with exactly these bytes, as a hostile pool or extension might.
     bytes public revertData;
 
@@ -129,7 +147,18 @@ contract MockBinPool is IMetricPool {
         (extension, extensionCall) = (target, call);
     }
 
+    /// Gas a price read burns, as a pool with costly price feeds would.
+    uint256 public readBurn;
+
+    function setReadBurn(uint256 burn) external {
+        readBurn = burn;
+    }
+
     function getSellAndBuyPrices() public view returns (uint128, uint128) {
+        if (readBurn != 0) {
+            uint256 stop = gasleft() - readBurn;
+            while (gasleft() > stop) { }
+        }
         if (inSwap) revert ReentrancyGuardReentrantCall();
         // As Metric wraps a stalled feed.
         if (feedDown) revert PriceProviderFailed(abi.encodeWithSelector(FeedStalled.selector));
@@ -207,6 +236,15 @@ contract MockBinPool is IMetricPool {
             ? (int128(int256(taken)), -int128(int256(paid)))
             : (-int128(int256(paid)), int128(int256(taken)));
         _exchange(recipient, zeroForOne, taken, paid, callbackData);
+        // The amounts it reports, which a hostile pool may get wrong.
+        if (lieTaken) {
+            if (zeroForOne) amount0 = 0;
+            if (!zeroForOne) amount1 = 0;
+        }
+        if (liePaid) {
+            if (zeroForOne) amount1 = 0;
+            if (!zeroForOne) amount0 = 0;
+        }
         inSwap = false;
         _moved(zeroForOne, taken, paid, next);
     }
@@ -220,6 +258,7 @@ contract MockBinPool is IMetricPool {
     ) internal {
         address input = zeroForOne ? token0 : token1;
         uint256 before = SafeTransferLib.balanceOf(input, address(this));
+        if (sendNothing) paid = 0;
         SafeTransferLib.safeTransfer(zeroForOne ? token1 : token0, recipient, paid);
         if (extension != address(0)) {
             address target = extension;
@@ -240,6 +279,7 @@ contract MockBinPool is IMetricPool {
             if (zeroForOne) delta0 = 0;
             else delta1 = 0;
         }
+        if (skipCallback) return;
         IMetricSwapCallback(msg.sender).metricOmmSwapCallback(delta0, delta1, data);
         if (askNothing) return;
         require(SafeTransferLib.balanceOf(input, address(this)) >= before + taken, "not paid");

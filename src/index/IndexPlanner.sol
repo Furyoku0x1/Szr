@@ -286,6 +286,8 @@ contract IndexPlanner is IndexBalancerState {
             );
         }
         if (!_enough(cycle, predicted, search.minimumProfit)) {
+            // A walk cut short gives its size as a seed for the fallback sizes, in `spend`.
+            cycle.spend = amount;
             if (cut) _keepCut(search, cycle, width, value);
             return;
         }

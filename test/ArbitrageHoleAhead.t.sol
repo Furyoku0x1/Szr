@@ -20,10 +20,11 @@ abstract contract ArbitrageHoleAheadBase is HoleWorld {
     using StateLibrary for IPoolManager;
 
     uint256 internal constant STANDIN_MARK = 1 << 191;
+    uint256 internal constant STICKY_MARK = 1 << 190;
     uint256 internal constant TWO64 = 1 << 64;
 
-    /// The bench of the pair in SZR's market, as the hook stores it: `until` in the low 64
-    /// bits and the gap above. `benched` is storage slot 15.
+    /// The bench of the pair in SZR's market, as the hook stores it: `until` in the low 40
+    /// bits, the price mark in the next 24 and the gap above. `benched` is storage slot 15.
     function _slot(bytes32 venue, bool buying) internal view returns (bytes32) {
         bytes32 key = keccak256(abi.encode(uint256(1), address(szr), _id(focus), venue, buying));
         return keccak256(abi.encode(key, uint256(15)));
@@ -38,7 +39,11 @@ abstract contract ArbitrageHoleAheadBase is HoleWorld {
     }
 
     function _setBench(bytes32 venue, bool buying, uint256 gap) internal {
-        uint256 word = (block.timestamp + hook.BENCH_TIME()) | (gap << 64);
+        // The bench applies only at the focus's price when it was written: its low 24 bits
+        // are bits 40 to 63.
+        (uint160 price,,,) = manager.getSlot0(focus.toId());
+        uint256 word = (block.timestamp + hook.BENCH_TIME()) | (uint256(uint24(price)) << 40)
+            | (gap << 64);
         vm.store(address(hook), _slot(venue, buying), bytes32(word));
     }
 
@@ -183,8 +188,8 @@ contract ArbitrageHoleAheadTest is ArbitrageHoleAheadBase {
         assertGt(word, 0, "benched");
         uint256 gap = word >> 64;
         assertTrue(gap & STANDIN_MARK != 0, "marked as a stand-in's");
-        assertGt(gap & ~STANDIN_MARK, 0, "with the gap it was made at");
-        assertLt(gap & ~STANDIN_MARK, 4e18, "a real gap, under the edge limit");
+        assertGt(gap & ~(STANDIN_MARK | STICKY_MARK), 0, "with the gap it was made at");
+        assertLt(gap & ~(STANDIN_MARK | STICKY_MARK), 4e18, "a real gap, under the edge limit");
     }
 
     /// 27-M-5: a real bench that is active, at a gap the stand-in is more than twice as wide
@@ -195,17 +200,33 @@ contract ArbitrageHoleAheadTest is ArbitrageHoleAheadBase {
         uint256 start = vm.snapshotState();
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 60));
         bool buying = _bench(_id(mainPool), true) != 0;
-        uint256 gap = (_bench(_id(mainPool), buying) >> 64) & ~STANDIN_MARK;
+        uint256 gap = (_bench(_id(mainPool), buying) >> 64) & ~(STANDIN_MARK | STICKY_MARK);
         vm.revertToState(start);
         _setBench(_id(mainPool), buying, gap / 3);
         vm.recordLogs();
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 60));
+        // The stand-in's bench is written over a real one still in force, so it is sticky and
+        // the search after the swap, at a new price, does not try the pair again.
         assertEq(_count(ArbitrageLogic.CycleFailed.selector), 1, "one stand-in failed");
         uint256 word = _bench(_id(mainPool), buying);
         assertTrue((word >> 64) & STANDIN_MARK != 0, "now a stand-in's bench");
-        assertEq((word >> 64) & ~STANDIN_MARK, gap, "at the stand-in's gap");
+        assertTrue((word >> 64) & STICKY_MARK != 0, "written over one in force: sticky");
+        // The gap is the one the search before the swap saw, at the old price, not `gap`.
+        assertGt((word >> 64) & ~(STANDIN_MARK | STICKY_MARK), gap / 3, "a stand-in's gap");
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 120));
         assertLe(_count(ArbitrageLogic.CycleFailed.selector), 1, "at most one in the next swap");
+    }
+
+    /// Core has no pool and is as deep as the cycle needs (T02): an emptied pool 1% below NAV
+    /// plans a stand-in whose venue is Core.
+    function testAnEmptyPoolBelowNavMakesAStandInAgainstCore() public {
+        (int24 navTick,) = _coreSetup(100);
+        _unposition(navTick - 6_000, navTick + 6_000, BIG);
+        assertEq(manager.getLiquidity(focus.toId()), 0, "nothing to trade against");
+        ArbitrageLogic.Plan memory plan = _probeInHook().planFrom(_id(focus), address(backing));
+        assertGt(plan.score, 0, "a plan");
+        assertTrue(plan.standin, "a stand-in");
+        assertEq(plan.venue, bytes32(0), "against Core");
     }
 
     /// 27-M-4: a deep range far past NAV, beyond where the cycle would trade, does not make a
@@ -317,6 +338,43 @@ contract ArbitrageHoleShapeTest is ArbitrageHoleAheadBase {
         _position(centre - WIDTH - 1_200, centre - WIDTH, 20 * BIG);
         assertTrue(_madeAt(true, 1_000), "the limit is past the range's first tick");
         assertFalse(_madeAt(true, 300), "the limit is before it");
+    }
+
+    /// The focus's rate (SZR's square-root price in WETH) at a tick.
+    function _rateAt(int24 tick) internal view returns (uint256) {
+        uint256 sqrt = TickMath.getSqrtPriceAtTick(tick);
+        return Currency.unwrap(focus.currency0) == address(szr) ? sqrt : (1 << 192) / sqrt;
+    }
+
+    /// Two candidates of one search, one trading the focus down and one up, in the order
+    /// `downFirst` says. The focus's shape is read once and kept, so the answer kept for a
+    /// direction must be the one asked for in that direction.
+    function _pair(bool downFirst) internal returns (bool down, bool up) {
+        bool szr0 = Currency.unwrap(focus.currency0) == address(szr);
+        bool[2] memory buying = [!szr0, szr0];
+        uint256[2] memory aim = [_rateAt(centre - 1_000), _rateAt(centre + 1_000)];
+        if (!downFirst) {
+            buying = [szr0, !szr0];
+            aim = [aim[1], aim[0]];
+        }
+        bool[2] memory made =
+            _probeInHook().standInPair(_id(mainPool), _id(focus), _rateAt(centre), buying, aim);
+        return downFirst ? (made[0], made[1]) : (made[1], made[0]);
+    }
+
+    /// With a deep range on one side only, the stand-in is made in that direction, whichever
+    /// direction a search asks about first (H01).
+    function testTheShapeIsKeptForItsOwnDirection() public {
+        _build(0);
+        _unposition(centre - WIDTH, centre + WIDTH, BIG);
+        _position(centre - WIDTH - 1_200, centre - WIDTH, 20 * BIG);
+        _provide(focus, BIG / 1000);
+        (bool down, bool up) = _pair(true);
+        assertTrue(down, "down first: made down");
+        assertFalse(up, "down first: none up");
+        (down, up) = _pair(false);
+        assertTrue(down, "up first: made down");
+        assertFalse(up, "up first: none up");
     }
 
     function testAMidRangeFocusWithNothingDeeperMakesNone() public {

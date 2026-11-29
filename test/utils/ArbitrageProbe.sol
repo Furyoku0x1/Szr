@@ -548,6 +548,114 @@ contract ArbitrageProbe is ArbitrageApi {
         return best.score != 0 && best.standin;
     }
 
+    /// `standInMade` for two candidates that share one focus, as the candidates of a search
+    /// do, so that the focus's remembered shape (`_hidden`) is read for the first and reused
+    /// by the second. Each candidate has its own direction and target.
+    function standInPair(
+        bytes32 venueId,
+        bytes32 focusId,
+        uint256 rate,
+        bool[2] calldata buying,
+        uint256[2] calldata aim
+    ) external returns (bool[2] memory made) {
+        (Venue memory venue,) = _venueOf(venueId);
+        Focus memory focus;
+        focus.id = focusId;
+        focus.partner = _other(keys[focusId], token);
+        focus.rate = rate;
+        focus.keep = WAD;
+        focus.start = true;
+        for (uint256 index; index < 2; index++) {
+            Plan memory candidate;
+            candidate.gap = WAD / 10;
+            candidate.venue = venueId;
+            candidate.buying = buying[index];
+            Plan memory best;
+            Route memory route;
+            _standIn(best, focus, venue, route, candidate, aim[index]);
+            made[index] = best.score != 0;
+        }
+    }
+
+    /// `standInMade` for a route of one connecting pool whose depth is `routeDepth`, as
+    /// `_cycleDepth` leaves it in the route.
+    function standInVia(bytes32 venueId, bytes32 focusId, uint256 depth, uint256 routeDepth)
+        external
+        returns (bool)
+    {
+        (Venue memory venue, uint256 target) = _venueOf(venueId);
+        Focus memory focus;
+        focus.id = focusId;
+        focus.partner = _other(keys[focusId], token);
+        focus.rate = 1 << 96;
+        focus.keep = WAD;
+        focus.depth = depth;
+        focus.start = true;
+        Plan memory candidate;
+        candidate.gap = WAD / 10;
+        candidate.venue = venueId;
+        candidate.buying = true;
+        Plan memory best;
+        Route memory route;
+        route.links[0] = bytes32(uint256(1));
+        route.depth = routeDepth;
+        _standIn(best, focus, venue, route, candidate, target);
+        return best.score != 0 && best.standin;
+    }
+
+    /// One cycle of the best plan from `centre` in SZR's market, run as a multi-book search
+    /// runs it, with every try skipped so that it fails: whether the search goes on, and the
+    /// failures it counted.
+    function tryManyFailing(bytes32 centre, address partner)
+        external
+        returns (bool more, uint256 failures)
+    {
+        active = SZR_MARKET;
+        home = token;
+        _begin(SZR_MARKET);
+        Many memory run;
+        run.books = new Venue[][](1);
+        run.bases = new address[](1);
+        run.nexts = new uint256[](1);
+        run.profits = new uint256[](1);
+        run.bases[0] = token;
+        run.books[0] = _book(centre, partner, true);
+        run.resync = address(2);
+        run.before = true;
+        Plan memory plan = _best(run.books[0]);
+        skipTries = true;
+        more = _tryMany(run, 0, plan);
+        skipTries = false;
+        failures = run.failures;
+        asking = 0;
+        active = 0;
+    }
+
+    /// The rate `_requoteOthers` leaves for `venueId` in a second book that held a stale one,
+    /// after a cycle of the first book that traded `plan`'s pools. Zero if it was left alone.
+    function requotedAfter(bytes32 venueId, bytes32 centre, bytes32[2] calldata links)
+        external
+        returns (uint256 rate)
+    {
+        active = SZR_MARKET;
+        home = token;
+        Many memory run;
+        run.books = new Venue[][](2);
+        run.bases = new address[](2);
+        run.bases[0] = token;
+        run.bases[1] = token;
+        run.books[0] = new Venue[](1);
+        run.books[1] = new Venue[](1);
+        run.books[1][0].id = venueId;
+        run.books[1][0].partner = _other(keys[venueId], token);
+        run.books[1][0].rate = 777;
+        Plan memory plan;
+        plan.links = links;
+        _requoteOthers(run, 0, centre, plan);
+        rate = run.books[1][0].rate == 777 ? 0 : run.books[1][0].rate;
+        active = 0;
+    }
+
     function _venueOf(bytes32 venueId) internal returns (Venue memory venue, uint256 target) {
         active = SZR_MARKET;
         home = token;

@@ -189,6 +189,21 @@ contract BalancerHandler is Test {
         calls++;
     }
 
+    /// A sweep of every pair of a pool: it must never revert, and never lower the pool's
+    /// value function.
+    function sweep(uint256 which) external {
+        (IndexPool pool,,,) = _pick(which, 0, 1);
+        int256 before = _valueFunction(pool);
+        vm.recordLogs();
+        try balancer.sweep(address(pool)) { }
+        catch {
+            broken = "sweep reverted";
+        }
+        _checkCycles();
+        if (_valueFunction(pool) < before - 1e9) broken = "the value function fell";
+        calls++;
+    }
+
     /// A keeper's call from inside a router that holds the pool manager's whole balance of a
     /// token: silent, whatever it finds.
     function drainedKeeper(uint256 which, uint256 a, uint256 b, uint256 c) external {
@@ -358,7 +373,7 @@ contract IndexBalancerInvariantTest is BalancerWorld {
         IndexToken(unit).mint(address(handler), 1e40);
         _pools();
         targetContract(address(handler));
-        bytes4[] memory actions = new bytes4[](15);
+        bytes4[] memory actions = new bytes4[](16);
         actions[0] = BalancerHandler.swap.selector;
         actions[1] = BalancerHandler.join.selector;
         actions[2] = BalancerHandler.exit.selector;
@@ -374,6 +389,7 @@ contract IndexBalancerInvariantTest is BalancerWorld {
         actions[12] = BalancerHandler.wait.selector;
         actions[13] = BalancerHandler.swap.selector;
         actions[14] = BalancerHandler.donateOneToken.selector;
+        actions[15] = BalancerHandler.sweep.selector;
         targetSelector(FuzzSelector(address(handler), actions));
     }
 

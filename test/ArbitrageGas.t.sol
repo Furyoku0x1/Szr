@@ -220,10 +220,10 @@ contract ArbitrageGasTest is ArbitrageWorld {
         _addHooked(address(usd), 100);
         uint256 few = _noGapCost();
         assertLt(few, 420_000, "six pools, all leaders");
-        // The figure after R1 and R2 of docs/specs/hook-gas-audit-2026-11-28.md, 241,003, and
-        // the same small margin as before: 211 gas. It was 245,150 after the 2026-11-23 audit
-        // and 252,000 before it.
-        assertLe(few, 241_214, "six pools, no gap, gas");
+        // Measured at 241,195 after R1 and R2 of docs/specs/hook-gas-audit-2026-11-28.md, and
+        // 241,483 once a search number tells a bench's own search apart (hook-bench-price.md,
+        // two reads). It was 245,150 after the 2026-11-23 audit and 252,000 before it.
+        assertLe(few, 241_500, "six pools, no gap, gas");
         emit log_named_uint("no-gap swap gas, six pools", few);
         poolUnits = 1_000e18;
         for (uint256 index; index < 60; index++) {
@@ -264,7 +264,13 @@ contract ArbitrageGasTest is ArbitrageWorld {
         (uint256 cut, uint256 earnedBefore, uint256 earnedAfter) = _cutShortOnASmallSwap();
         assertGt(cut, 0, "cut short and reported");
         assertEq(earnedBefore, 0, "nothing earned before it was cut short");
-        assertGt(earnedAfter, 0, "the gap was taken after it");
+        // The costly venues fail in the search before the swap and, the price having moved,
+        // again in the search after it, which uses up the allowance and makes their benches
+        // sticky (docs/specs/hook-bench-price.md). The swaps that follow find them set aside
+        // and take the gap.
+        assertEq(earnedAfter, 0, "the allowance went on the costly venues again");
+        _trade(usdPool, address(szr), 1e15);
+        _trade(usdPool, address(szr), 1e15);
         assertGt(core.unreleasedSupply(), inventoryBefore, "and the profit retired");
     }
 
