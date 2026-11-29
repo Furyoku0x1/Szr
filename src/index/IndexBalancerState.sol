@@ -30,6 +30,9 @@ abstract contract IndexBalancerState {
     }
 
     uint256 public constant MAX_VENUES = 3;
+    /// @dev The least tick spacing a v4 venue may have: a finer one can be stuffed with
+    /// enough dust positions to make the sizing walk run out of gas.
+    uint256 internal constant MIN_SPACING = 10;
     uint256 public constant CHANGE_DELAY = 24 hours;
     /// @dev A route is kept in one word. A v4 route holds its fee and tick spacing: its
     /// tokens are the route's token and the unit, and it has no hook, so the rest of its key
@@ -56,6 +59,10 @@ abstract contract IndexBalancerState {
     mapping(address pool => uint256) internal unitReadyAt;
     mapping(bytes32 pair => Bench) internal benches;
 
+    /// Whether a Metric venue read this call was locked: the call is inside a swap on it.
+    /// Written by the planner, read by the balancer, so declared where both see its slot.
+    bool internal transient metricLocked;
+
     error ZeroAddress();
     error UnknownPool();
     error NotCreator();
@@ -78,6 +85,7 @@ abstract contract IndexBalancerState {
     error NotPoolManager();
     error Unprofitable();
     error Incomplete();
+    error SpacingTooSmall();
 
     event UnitSet(address indexed pool, address unit);
     event UnitAnnounced(address indexed pool, address unit, uint256 readyAt);
@@ -101,6 +109,27 @@ abstract contract IndexBalancerState {
             if (list[index] == token) return true;
         }
         return false;
+    }
+
+    /// @dev Whether the Metric pool `venue` was dropped earlier this call.
+    function _skipped(address[] memory skip, address venue) internal pure returns (bool) {
+        for (uint256 index; index < skip.length; index++) {
+            if (skip[index] == venue) return true;
+        }
+        return false;
+    }
+
+    /// @dev Whether the last call reverted with exactly `size` bytes starting `selector`.
+    function _revertedWith(bytes4 selector, uint256 size) internal pure returns (bool) {
+        bytes32 word;
+        assembly ("memory-safe") {
+            if eq(returndatasize(), size) {
+                let ptr := mload(0x40)
+                returndatacopy(ptr, 0, 4)
+                word := mload(ptr)
+            }
+        }
+        return bytes4(word) == selector;
     }
 
     function _key(address token, address unit, uint256 word)

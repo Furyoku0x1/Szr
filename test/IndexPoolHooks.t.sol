@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { console2 } from "forge-std/console2.sol";
+import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
 import { IndexToken, IndexWorld, MockIndexHook } from "./utils/IndexWorld.sol";
@@ -198,24 +199,39 @@ contract IndexPoolHooksTest is IndexWorld {
         }
     }
 
-    function testHookSwapsPayNoFeeAndCallNothing() public {
+    /// The hook's own swap is not hooked again, but is priced and split as anyone's: the same
+    /// quote, the same amounts, and the protocol's 15% of the fee.
+    function testHookSwapsPayTheFeeAndCallNothing() public {
         (IndexPool pool, MockIndexHook hook) = _hooked(MockIndexHook.Mode.Record);
         address[] memory list = pool.tokens();
+        uint256 snapshot = vm.snapshotState();
+        (, uint256 quoted) = pool.quoteSwap(list[0], list[1], 1e20, true);
         vm.prank(address(hook));
-        (, uint256 freeQuote) = pool.quoteSwap(list[0], list[1], 1e20, true);
+        (, uint256 hookQuote) = pool.quoteSwap(list[0], list[1], 1e20, true);
+        assertEq(hookQuote, quoted, "one quote for every caller");
+        (uint256 owedOut,) = pool.quoteSwap(list[0], list[1], 1e20, false);
+        vm.prank(address(hook));
+        (uint256 hookOwedOut,) = pool.quoteSwap(list[0], list[1], 1e20, false);
+        assertEq(hookOwedOut, owedOut, "exact out too");
         (, uint256 got) = hook.swapAsHook(list[0], list[1], 1e20, true, 0);
-        assertEq(got, freeQuote);
-        assertEq(hook.callCount(), 0);
-        assertEq(pool.owed(list[0]), 0);
-        (, uint256 paidQuote) = pool.quoteSwap(list[0], list[1], 1e20, true);
-        _swap(pool, list[0], list[1], 1e20, true);
-        assertGt(pool.owed(list[0]), 0);
+        assertEq(got, quoted, "as quoted");
+        assertEq(hook.callCount(), 0, "not hooked again");
+        uint256 cut =
+            FixedPointMathLib.mulWadUp(1e20, pool.swapFee()) * pool.PROTOCOL_CUT_BPS() / 10_000;
+        assertGt(cut, 0);
+        assertEq(pool.owed(list[0]), cut, "the protocol's cut");
+        uint256[] memory held = pool.balances();
+        vm.revertToState(snapshot);
+        (, uint256 anyone) = _swap(pool, list[0], list[1], 1e20, true);
         assertEq(hook.callCount(), 2);
-        assertLt(paidQuote, freeQuote);
+        assertEq(anyone, got, "the same as anyone's swap");
+        assertEq(pool.owed(list[0]), cut, "the same cut");
+        assertEq(pool.balances()[0], held[0], "the same balances");
+        assertEq(pool.balances()[1], held[1], "the same balances");
     }
 
-    /// The hook's fee-free trades, there and back in every combination of kinds.
-    function testFuzzFeeFreeRoundTripsNeverProfit(uint256 amount, bool sixDecimals) public {
+    /// The hook's trades, there and back in every combination of kinds.
+    function testFuzzHookRoundTripsNeverProfit(uint256 amount, bool sixDecimals) public {
         (IndexPool pool, MockIndexHook hook) =
             _hookedPair(sixDecimals ? 6 : 18, _weights(8e17, 2e17));
         address[] memory list = pool.tokens();
@@ -231,7 +247,7 @@ contract IndexPoolHooksTest is IndexWorld {
         _roundTrip(pool, hook, list[0], list[1], given, false, false);
     }
 
-    function testFeeFreeDustSwapsNeverProfit() public {
+    function testHookDustSwapsNeverProfit() public {
         // Small balances: at 1e24 a `MIN_TRADE` move is below the base's 18 decimals.
         (IndexPool pool, MockIndexHook hook) = _hookedPair(18, _equal(2), 1000, 3000);
         address[] memory list = pool.tokens();
@@ -245,7 +261,7 @@ contract IndexPoolHooksTest is IndexWorld {
         assertLe(_balanceOf(list[1], address(hook)), b);
     }
 
-    function testFeeFreeRawUnitSwapsNeverProfit() public {
+    function testHookRawUnitSwapsNeverProfit() public {
         (IndexPool pool, MockIndexHook hook) = _hookedPair(6, _equal(2));
         address[] memory list = pool.tokens();
         address usdg = IndexToken(list[0]).decimals() == 6 ? list[0] : list[1];
@@ -253,10 +269,10 @@ contract IndexPoolHooksTest is IndexWorld {
         uint256 dollars = _balanceOf(usdg, address(hook));
         uint256 shares = _balanceOf(stock, address(hook));
         for (uint256 index; index < 500; index++) {
-            // One raw unit in, then the same unit bought back: selling `got` back exact-in
-            // could price to zero raw units, which the pool now refuses.
-            hook.swapAsHook(usdg, stock, 1, true, 0);
-            hook.swapAsHook(stock, usdg, 1, false, FAR);
+            // One raw unit out, then bought back with what it cost: one raw unit in exact-in
+            // is all fee, which the pool refuses as too small.
+            (uint256 paid,) = hook.swapAsHook(stock, usdg, 1, false, FAR);
+            hook.swapAsHook(usdg, stock, paid, false, FAR);
         }
         assertLe(_balanceOf(usdg, address(hook)), dollars);
         assertLe(_balanceOf(stock, address(hook)), shares);

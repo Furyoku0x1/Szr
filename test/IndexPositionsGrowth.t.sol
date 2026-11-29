@@ -31,16 +31,24 @@ contract IndexPositionsGrowthTest is IndexWorld {
         assertApproxEqRel(got, expected, 1e6, "fee kept");
     }
 
-    function testHookSwapsWithoutAFeeLeaveItPut() public {
+    /// The hook's swaps pay the fee, so they raise the index exactly as the same swaps by
+    /// anyone raise it in an identical pool without a hook.
+    function testHookSwapsRaiseItAsAnyonesDo() public {
         (IndexPool pool, MockIndexHook hook) = _hooked();
+        IndexPool plain = _pool(_same(18, 2), _equal(2), 1e6, address(0), 0);
         address[] memory list = pool.tokens();
+        address[] memory other = plain.tokens();
         uint256 before = pool.growthIndex();
-        // Large fee-free moves of the price, each way.
+        assertEq(plain.growthIndex(), before, "identical pools");
+        // Large moves of the price, each way.
         for (uint256 index; index < 2; index++) {
             (, uint256 got) = hook.swapAsHook(list[0], list[1], 25e22, true, 0);
             hook.swapAsHook(list[1], list[0], got / 2, true, 0);
+            _swap(plain, other[0], other[1], 25e22, true);
+            _swap(plain, other[1], other[0], got / 2, true);
         }
-        _assertPut(pool.growthIndex(), before);
+        assertGt(pool.growthIndex(), before, "the fee raised it");
+        assertEq(pool.growthIndex(), plain.growthIndex(), "as anyone's swaps do");
         assertGt(pool.balances()[0], B * 12 / 10, "the price moved");
     }
 

@@ -181,7 +181,7 @@ contract IndexPositionsTest is PositionsWorld {
         assertApproxEqRel(paid, before * f / 2e18, 1e9, "value");
         _assertEmpty(key);
         vm.prank(alice);
-        assertEq(positions.harvest(id, 0, 0, FAR), 0, "second harvest");
+        assertEq(positions.harvest(id, 0, 0, type(uint128).max, FAR), 0, "second harvest");
         assertEq(_liquidity(id), UNITS - removed);
     }
 
@@ -222,7 +222,7 @@ contract IndexPositionsTest is PositionsWorld {
         uint256 f1 = _fraction(last1, IndexPool(Currency.unwrap(key.currency1)).growthIndex());
         assertGt(f0, f1 * 2, "different growth");
         vm.prank(alice);
-        uint128 removed = positions.harvest(id, 0, 0, FAR);
+        uint128 removed = positions.harvest(id, 0, 0, type(uint128).max, FAR);
         assertApproxEqRel(removed, uint256(UNITS) * (f0 + f1) / 2e18, 1e6, "(f0 + f1) / 2");
         (last0, last1) = _lasts(id);
         assertEq(last0, IndexPool(Currency.unwrap(key.currency0)).growthIndex());
@@ -282,7 +282,7 @@ contract IndexPositionsTest is PositionsWorld {
 
     function _harvest(address who, uint256 id) internal returns (uint128) {
         vm.prank(who);
-        return positions.harvest(id, 0, 0, FAR);
+        return positions.harvest(id, 0, 0, type(uint128).max, FAR);
     }
 
     // ---------------------------------------------------------------- other providers

@@ -9,10 +9,12 @@ import { IndexBalancer } from "../src/index/IndexBalancer.sol";
 import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
 import { IndexMetric } from "../src/index/IndexMetric.sol";
 import { IndexSettings } from "../src/index/IndexSettings.sol";
+import { IndexPlanner } from "../src/index/IndexPlanner.sol";
 
-/// @notice Deploys the index balancer and its modules: `IndexMetric` and `IndexSettings` first,
-/// then the balancer, which deploys `IndexSizer` itself. Prints what Liquidity's manager must
-/// then do: approve it on the index pool factory with the measured gas.
+/// @notice Deploys the index balancer and its modules: `IndexMetric`, `IndexSettings` and
+/// `IndexPlanner` first, then the balancer, which deploys `IndexSizer` itself. Prints what
+/// Liquidity's manager must then do: approve it on the index pool factory with the measured
+/// gas.
 /// @dev `POOL_MANAGER`, `INDEX_POOL_FACTORY` and `METRIC_FACTORY` are required. `HOOK_GAS`
 /// defaults to the figure the fork tests measured. The broadcaster has no special role.
 contract DeployIndexBalancer is Script {
@@ -48,23 +50,26 @@ contract DeployIndexBalancer is Script {
         if (hookGas == 0) revert InvalidHookGas();
         if (hookGas > factory.MAX_HOOK_GAS()) revert InvalidHookGas();
         vm.startBroadcast();
-        // The reader and the settings module first: inside the balancer's own creation code
-        // they would take it past the 49,152-byte limit.
+        // The reader, the settings module and the planner first: inside the balancer's own
+        // creation code they would take it past the 49,152-byte limit.
         IndexMetric metric = new IndexMetric(metricFactory);
         IndexSettings settings = new IndexSettings(poolManager, factory, metric);
-        balancer = new IndexBalancer(poolManager, factory, metric, settings);
+        IndexPlanner planner = new IndexPlanner(poolManager, factory, metric);
+        balancer = new IndexBalancer(poolManager, factory, metric, settings, planner);
         vm.stopBroadcast();
         console2.log("INDEX_BALANCER", address(balancer));
         console2.log("INDEX_SIZER", address(balancer.sizer()));
         console2.log("INDEX_METRIC", address(balancer.metric()));
         console2.log("INDEX_SETTINGS", balancer.settings());
+        console2.log("INDEX_PLANNER", balancer.planner());
         // An approver checks these against their own build deployed with the same arguments.
         // A check inside this script would compare the build with itself, so none is made.
-        console2.log("codehashes: balancer, settings, reader, sizer");
+        console2.log("codehashes: balancer, settings, reader, sizer, planner");
         console2.logBytes32(address(balancer).codehash);
         console2.logBytes32(address(settings).codehash);
         console2.logBytes32(address(metric).codehash);
         console2.logBytes32(address(balancer.sizer()).codehash);
+        console2.logBytes32(address(planner).codehash);
         console2.log("Liquidity's manager must now call, on INDEX_POOL_FACTORY:");
         console2.log("  setHookApproved(INDEX_BALANCER, HOOK_GAS) with HOOK_GAS", hookGas);
     }

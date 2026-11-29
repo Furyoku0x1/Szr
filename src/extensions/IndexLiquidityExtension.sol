@@ -124,14 +124,17 @@ contract IndexLiquidityExtension is MetricSwapping {
         emit IndexPositionCollected(id, amount0, amount1);
     }
 
-    /// @notice Takes the position's index-share growth out to here.
-    function harvestIndexPosition(uint256 id, uint256 min0, uint256 min1, uint256 deadline)
-        external
-        nonReentrant
-        onlyManager
-        returns (uint128 removed)
-    {
-        removed = positions.harvest(id, min0, min1, deadline);
+    /// @notice Takes the position's index-share growth out to here. `maxLiquidity` caps the
+    /// liquidity removed, since the share is valued at a price anyone can push just before
+    /// the call; `type(uint128).max` means no cap.
+    function harvestIndexPosition(
+        uint256 id,
+        uint256 min0,
+        uint256 min1,
+        uint128 maxLiquidity,
+        uint256 deadline
+    ) external nonReentrant onlyManager returns (uint128 removed) {
+        removed = positions.harvest(id, min0, min1, maxLiquidity, deadline);
         emit IndexPositionHarvested(id, removed);
     }
 

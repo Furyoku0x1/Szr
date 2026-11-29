@@ -121,10 +121,11 @@ contract IndexBalancerSafetyTest is BalancerWorld {
         assertEq(_assertInvariants(pool), 0, "no swap");
     }
 
-    /// A venue with a price and no liquidity.
+    /// A venue with a price and no liquidity has no price at all.
     function testEmptyVenueIsSilent() public {
         _gapped(1.05e18, 0, 0);
-        _assertGapOpen();
+        (uint256 width,) = balancer.gap(address(pool), token, unit);
+        assertEq(width, 0, "no liquidity, no price");
         vm.recordLogs();
         assertEq(balancer.balance(address(pool), token, unit), 0, "nothing");
         assertEq(_assertInvariants(pool), 0, "no swap");

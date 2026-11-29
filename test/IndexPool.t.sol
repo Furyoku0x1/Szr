@@ -136,24 +136,24 @@ contract IndexPoolTest is IndexWorld {
 
     // ---------------------------------------------------------------- limits
 
+    /// The 30% limit is on what enters the maths, the amount paid less the fee.
     function testInRatioOnTheGivenSide() public {
-        (IndexPool pool, address hook) = _feeFreePool(_equal(2));
+        IndexPool pool = _feePool(_equal(2));
         address[] memory list = pool.tokens();
         uint256 limit = pool.balances()[0].mulWad(30e16);
-        vm.prank(hook);
-        pool.quoteSwap(list[0], list[1], limit, true);
-        vm.prank(hook);
+        uint256 gross = FixedPointMathLib.fullMulDiv(limit, 1e18, 1e18 - FEE);
+        while (_net(gross + 1) <= limit) gross++;
+        while (_net(gross) > limit) gross--;
+        pool.quoteSwap(list[0], list[1], gross, true);
         vm.expectRevert(IndexMath.MaxInRatio.selector);
-        pool.quoteSwap(list[0], list[1], limit + 1, true);
+        pool.quoteSwap(list[0], list[1], gross + 1, true);
     }
 
     function testOutRatioOnTheGivenSide() public {
-        (IndexPool pool, address hook) = _feeFreePool(_weights(99e16, 1e16));
+        IndexPool pool = _feePool(_weights(99e16, 1e16));
         address[] memory list = pool.tokens();
         uint256 limit = pool.balances()[1].mulWad(30e16);
-        vm.prank(hook);
         pool.quoteSwap(list[0], list[1], limit, false);
-        vm.prank(hook);
         vm.expectRevert(IndexMath.MaxOutRatio.selector);
         pool.quoteSwap(list[0], list[1], limit + 1, false);
     }
@@ -232,17 +232,13 @@ contract IndexPoolTest is IndexWorld {
     // ---------------------------------------------------------------- fees
 
     function testFeeIsTheSameRateBothWays() public {
-        (IndexPool pool, address hook) = _feeFreePool(_equal(2));
+        IndexPool pool = _feePool(_equal(2));
         address[] memory list = pool.tokens();
         uint256 amount = 1000e18;
         (, uint256 out) = pool.quoteSwap(list[0], list[1], amount, true);
-        uint256 net = amount - amount.mulWadUp(FEE);
-        vm.prank(hook);
-        (, uint256 freeOut) = pool.quoteSwap(list[0], list[1], net, true);
-        assertEq(out, freeOut);
+        assertEq(out, _mathOut(pool, 0, 1, _net(amount)));
         (uint256 paid,) = pool.quoteSwap(list[0], list[1], 1000e18, false);
-        vm.prank(hook);
-        (uint256 freePaid,) = pool.quoteSwap(list[0], list[1], 1000e18, false);
+        uint256 freePaid = _mathIn(pool, 0, 1, 1000e18);
         // The fee is `rate` of everything paid, to well within one part in a billion.
         uint256 rate = (paid - freePaid).divWad(paid);
         assertApproxEqRel(rate, FEE, 1e9);
@@ -250,11 +246,10 @@ contract IndexPoolTest is IndexWorld {
 
     /// The exact-out fee is rounded up, in a case where rounding down would differ.
     function testExactOutFeeRoundsUp() public {
-        (IndexPool pool, address hook) = _feeFreePool(_equal(2));
+        IndexPool pool = _feePool(_equal(2));
         address[] memory list = pool.tokens();
         uint256 wanted = 1e18 + 12_345;
-        vm.prank(hook);
-        (uint256 net,) = pool.quoteSwap(list[0], list[1], wanted, false);
+        uint256 net = _mathIn(pool, 0, 1, wanted);
         uint256 up = FixedPointMathLib.fullMulDivUp(net, FEE, 1e18 - FEE);
         uint256 down = FixedPointMathLib.fullMulDiv(net, FEE, 1e18 - FEE);
         assertEq(up, down + 1, "a case where the direction matters");
@@ -275,7 +270,7 @@ contract IndexPoolTest is IndexWorld {
     }
 
     function testFeeSplitsEightyFiveFifteen() public {
-        (IndexPool pool,) = _feeFreePool(_equal(2));
+        IndexPool pool = _feePool(_equal(2));
         address[] memory list = pool.tokens();
         uint256 before = pool.balances()[0];
         uint256 amount = 1000e18;
@@ -288,7 +283,7 @@ contract IndexPoolTest is IndexWorld {
     }
 
     function testPayProtocolPaysOnlyProtocol() public {
-        (IndexPool pool,) = _feeFreePool(_equal(2));
+        IndexPool pool = _feePool(_equal(2));
         address[] memory list = pool.tokens();
         _swap(pool, list[0], list[1], 1000e18, true);
         uint256 owed = pool.owed(list[0]);
@@ -494,9 +489,11 @@ contract IndexPoolTest is IndexWorld {
         _collapse(_pair(18, 18), _weights(2e17, 8e17));
     }
 
+    /// Smaller balances: at 99/1 reaching the floor takes about 2e15 times the 1% token's
+    /// balance, which from 1e24 would pass the `type(uint128).max` cap first.
     function testOutflowLimitAtNinetyNineToOne() public {
-        _collapse(_pair(18, 18), _weights(99e16, 1e16));
-        _collapse(_pair(18, 18), _weights(1e16, 99e16));
+        _collapse(_pair(18, 18), _weights(99e16, 1e16), 1e3);
+        _collapse(_pair(18, 18), _weights(1e16, 99e16), 1e3);
     }
 
     /// Deposits and withdrawals leave the mark where it was, other pairs carry on, and the
@@ -637,13 +634,12 @@ contract IndexPoolTest is IndexWorld {
 
     /// `Σ weight × ln(balance)` never falls across a swap by more than `lnWad`'s own error,
     /// measured by `tools/index_vectors.py` at 1.05 wei per term.
-    /// With `feeFree` the swap is made by the pool's hook, so nothing but rounding and the
-    /// power margin stands between it and a loss.
+    /// With `asHook` the swap is made by the pool's hook, which pays the fee as anyone does.
     function testFuzzValueFunctionNeverFalls(
         uint256 seed,
         uint256 amount,
         bool exactIn,
-        bool feeFree
+        bool asHook
     ) public {
         address hook = makeAddr("inert hook");
         IndexPool pool = _pool(_mixed3(), _weights3(), 1e6, hook, 1);
@@ -655,7 +651,7 @@ contract IndexPoolTest is IndexWorld {
         // Inside every limit at these weights, so no run is skipped.
         amount = bound(amount, pool.balances()[given] / 1e9, pool.balances()[given] / 50);
         int256 before = _value(pool);
-        vm.prank(feeFree ? hook : address(this));
+        vm.prank(asHook ? hook : address(this));
         pool.swap(
             list[indexIn],
             list[indexOut],
@@ -732,8 +728,7 @@ contract IndexPoolTest is IndexWorld {
     }
 
     function _checkConfig(uint8[] memory places, uint256[] memory weights) internal {
-        address hook = makeAddr("inert hook");
-        IndexPool pool = _create(_tokens(places), weights, FEE, hook, 1);
+        IndexPool pool = _create(_tokens(places), weights, FEE, address(0), 0);
         uint256[] memory units = new uint256[](places.length);
         for (uint256 index; index < units.length; index++) {
             units[index] = 1e6 + index * 777;
@@ -743,13 +738,12 @@ contract IndexPoolTest is IndexWorld {
         uint256[] memory balances = pool.balances();
         for (uint256 index = 1; index < list.length; index++) {
             uint256 amount = balances[0] / 5000;
-            vm.prank(hook);
             (, uint256 out) = pool.quoteSwap(list[0], list[index], amount, true);
-            assertEq(out, _mathOut(pool, 0, index, amount));
+            assertEq(out, _mathOut(pool, 0, index, _net(amount)));
             uint256 wanted = balances[index] / 7000;
-            vm.prank(hook);
             (uint256 paid,) = pool.quoteSwap(list[0], list[index], wanted, false);
-            assertEq(paid, _mathIn(pool, 0, index, wanted));
+            uint256 net = _mathIn(pool, 0, index, wanted);
+            assertEq(paid, net + net.fullMulDivUp(FEE, 1e18 - FEE));
         }
     }
 
@@ -795,18 +789,15 @@ contract IndexPoolTest is IndexWorld {
         return (scaleIn, 10 ** (18 - IndexToken(list[o]).decimals()));
     }
 
-    /// A started pool whose hook is an address with no code, so pranking it trades fee-free.
-    function _feeFreePool(uint256[] memory weights)
-        internal
-        returns (IndexPool pool, address hook)
-    {
-        hook = makeAddr("inert hook");
-        pool = _create(_tokens(_same(18, 2)), weights, FEE, hook, 1);
-        uint256[] memory units = new uint256[](2);
-        units[0] = 1e6;
-        units[1] = 1e6;
-        _start(pool, units, 1e24);
-        _fundAll(address(this), pool, 1e40);
+    /// A started pool of two 18-decimal tokens at `FEE`. No caller trades it fee-free, so
+    /// the maths without a fee comes from `_mathOut` and `_mathIn`.
+    function _feePool(uint256[] memory weights) internal returns (IndexPool) {
+        return _pool(_same(18, 2), weights, 1e6, address(0), 0);
+    }
+
+    /// What of `amount` paid in enters the maths after the fee.
+    function _net(uint256 amount) internal pure returns (uint256) {
+        return amount - amount.mulWadUp(FEE);
     }
 
     /// Starts a two-token pool from `_unstarted` with uneven balances.
@@ -896,7 +887,13 @@ contract IndexPoolTest is IndexWorld {
     /// Every other token keeps at least 70% of its balance per share, so at any prices the
     /// pool keeps at least 70% of what it would have held without trading.
     function _collapse(uint8[] memory places, uint256[] memory weights) internal {
-        IndexPool pool = _pool(places, weights, 1e6, address(0), 0);
+        _collapse(places, weights, 1e6);
+    }
+
+    function _collapse(uint8[] memory places, uint256[] memory weights, uint256 units)
+        internal
+    {
+        IndexPool pool = _pool(places, weights, units, address(0), 0);
         address[] memory list = pool.tokens();
         uint256[] memory start = pool.balances();
         for (uint256 index = 1; index < list.length; index++) {

@@ -133,6 +133,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
     error ZeroAmount();
     error InsufficientGas();
     error HookBlocked();
+    error BalanceTooHigh();
 
     event Started(address indexed creator, uint256 shares, uint256[] amounts);
     event Joined(address indexed holder, uint256 shares, uint256[] amounts);
@@ -221,7 +222,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         for (uint256 index; index < amounts.length; index++) {
             // A thousand times the minimum keeps a fresh pool far from where one unit counts.
             if (amounts[index] < 1000 * _minimumRaw(index)) revert StartTooSmall();
-            _pull(tokenList[index], amounts[index]);
+            _pull(index, amounts[index]);
             stored[index] = amounts[index];
         }
         _mint(DEAD, DEAD_SHARES);
@@ -243,7 +244,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         for (uint256 index; index < maxIn.length; index++) {
             uint256 amount = stored[index].fullMulDivUp(shares, supply);
             if (amount > maxIn[index]) revert Slippage();
-            _pull(tokenList[index], amount);
+            _pull(index, amount);
             stored[index] += amount;
             amounts[index] = amount;
         }
@@ -298,8 +299,8 @@ contract IndexPool is ERC20, ReentrancyGuard {
     /// Otherwise `amount` is what is received and `limit` the most to pay.
     /// @dev Runs in three steps: the hook's `beforeSwap`, the swap under the lock, then
     /// `afterSwap`. The hook is called with the lock released and the books settled, so its
-    /// own swaps and donations enter the pool normally. The hook's own swaps pay no fee and
-    /// do not call it again.
+    /// own swaps and donations enter the pool normally. The hook's own swaps do not call it
+    /// again, and pay the fee as any swap does, the protocol's cut included.
     function swap(
         address tokenIn,
         address tokenOut,
@@ -312,7 +313,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         _ready(deadline);
         if (recipient == address(this)) revert InvalidRecipient();
         Order memory order = Order(tokenIn, tokenOut, amount, exactIn, limit, recipient);
-        if (msg.sender == hook) return _swap(order, 0);
+        if (msg.sender == hook) return _swap(order, swapFee);
         bool hooked = hook != address(0);
         uint256 callGas = hookGas * 64 / 63 + HOOK_CALL_GAS;
         if (hooked) {
@@ -355,7 +356,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         uint256 index = _index(token);
         if (amount == 0) revert ZeroAmount();
         _release(index);
-        _pull(token, amount);
+        _pull(index, amount);
         uint256 cut = amount * DONATION_CUT_BPS / 10_000;
         owed[token] += cut;
         Release storage release = releases[index];
@@ -389,7 +390,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         return release.amount - _due(release);
     }
 
-    /// @notice The amounts `swap` would take and pay now, for this caller.
+    /// @notice The amounts `swap` would take and pay now.
     function quoteSwap(address tokenIn, address tokenOut, uint256 amount, bool exactIn)
         external
         view
@@ -399,9 +400,8 @@ contract IndexPool is ERC20, ReentrancyGuard {
         (uint256 indexIn, uint256 indexOut) = _pair(tokenIn, tokenOut);
         uint256 balanceIn = stored[indexIn] + _due(releases[indexIn]);
         uint256 balanceOut = stored[indexOut] + _due(releases[indexOut]);
-        uint256 fee = msg.sender == hook ? 0 : swapFee;
         Quote memory quote =
-            _price(indexIn, indexOut, balanceIn, balanceOut, amount, exactIn, fee);
+            _price(indexIn, indexOut, balanceIn, balanceOut, amount, exactIn, swapFee);
         _checkOutflow(balanceOut - quote.amountOut, _levelNow(indexOut, balanceOut));
         return (quote.amountIn, quote.amountOut);
     }
@@ -414,8 +414,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
     /// the previous product times the next power, which is that result times 1e18, so at
     /// most 3.4e74, as is the final `divWad`'s product times 1e18: all under 2^256 (1.2e77).
     /// `lnWad` of B is 88.7e18 (ln 2^128), and times a weight below one it stays inside
-    /// `expWad`'s 135e18 limit. The bound is not enforced: a pool whose balances pass it, as
-    /// a large donation can make them, reverts here.
+    /// `expWad`'s 135e18 limit. `_pull` enforces the bound on every way in.
     function growthIndex() external view returns (uint256 value) {
         uint256 supply = _supply();
         uint256[] memory current = balances();
@@ -483,7 +482,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         // the same window has already seen.
         _touch(indexIn, balanceIn);
         _checkOutflow(balanceOut - amountOut, _touch(indexOut, balanceOut));
-        _pull(order.tokenIn, amountIn);
+        _pull(indexIn, amountIn);
         owed[order.tokenIn] += quote.cut;
         stored[indexIn] = balanceIn + amountIn - quote.cut;
         stored[indexOut] = balanceOut - amountOut;
@@ -682,9 +681,16 @@ contract IndexPool is ERC20, ReentrancyGuard {
         }
     }
 
-    /// Pulls exactly `amount`, which rules out tokens that take a fee on transfer.
-    function _pull(address token, uint256 amount) internal {
+    /// Pulls exactly `amount` of the token at `index`, which rules out tokens that take a fee
+    /// on transfer. Every way in pulls, and nothing that pays out does: so no token's balance,
+    /// stored and still to be released, can pass `type(uint128).max`, the bound the pricing
+    /// and `growthIndex` are safe to, and nothing can stop money leaving.
+    function _pull(uint256 index, uint256 amount) internal {
         if (amount == 0) return;
+        // Never above the bound already, so this cannot underflow, and no amount overflows.
+        uint256 held = stored[index] + releases[index].amount;
+        if (amount > type(uint128).max - held) revert BalanceTooHigh();
+        address token = tokenList[index];
         uint256 before = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), amount);
         if (token.balanceOf(address(this)) != before + amount) revert TransferMismatch();

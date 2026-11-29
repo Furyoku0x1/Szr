@@ -2,7 +2,11 @@
 pragma solidity 0.8.30;
 
 import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
+import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { Hooks } from "v4-core/libraries/Hooks.sol";
+import { TickMath } from "v4-core/libraries/TickMath.sol";
+import { PoolSwapTest } from "v4-core/test/PoolSwapTest.sol";
+import { Currency } from "v4-core/types/Currency.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
@@ -36,7 +40,7 @@ contract IndexPositionsAccessTest is PositionsWorld {
     function testUnknownPositionHasNoOwner() public {
         vm.prank(alice);
         vm.expectRevert(IndexPositions.NotOwner.selector);
-        positions.harvest(id + 1, 0, 0, FAR);
+        positions.harvest(id + 1, 0, 0, type(uint128).max, FAR);
     }
 
     function testTransferMovesEveryRight() public {
@@ -49,7 +53,7 @@ contract IndexPositionsAccessTest is PositionsWorld {
         uint256 before = _balanceOf(address(share), bob);
         uint256 aliceBefore = _balanceOf(address(share), alice);
         vm.startPrank(bob);
-        assertGt(positions.harvest(id, 0, 0, FAR), 0);
+        assertGt(positions.harvest(id, 0, 0, type(uint128).max, FAR), 0);
         positions.collect(id);
         positions.increase(id, 1e18, FAR, FAR, FAR);
         positions.decrease(id, 1e18, 0, 0, FAR);
@@ -76,7 +80,7 @@ contract IndexPositionsAccessTest is PositionsWorld {
         vm.expectRevert(IndexPositions.NotOwner.selector);
         positions.collect(id);
         vm.expectRevert(IndexPositions.NotOwner.selector);
-        positions.harvest(id, 0, 0, FAR);
+        positions.harvest(id, 0, 0, type(uint128).max, FAR);
         vm.expectRevert(IndexPositions.NotOwner.selector);
         positions.transferOwner(id, who);
         vm.stopPrank();
@@ -117,9 +121,9 @@ contract IndexPositionsAccessTest is PositionsWorld {
         assertEq(positions.harvestable(tiny), 0);
         vm.prank(alice);
         vm.expectRevert(IndexPositions.BelowMinimum.selector);
-        positions.harvest(tiny, 1, 0, FAR);
+        positions.harvest(tiny, 1, 0, type(uint128).max, FAR);
         vm.prank(alice);
-        assertEq(positions.harvest(tiny, 0, 0, FAR), 0);
+        assertEq(positions.harvest(tiny, 0, 0, type(uint128).max, FAR), 0);
         (uint256 now0, uint256 now1) = _lasts(tiny);
         assertGt(now0 + now1, last0 + last1);
     }
@@ -131,12 +135,71 @@ contract IndexPositionsAccessTest is PositionsWorld {
         assertGt(removed, 1e15);
         vm.startPrank(alice);
         vm.expectRevert(IndexPositions.BelowMinimum.selector);
-        positions.harvest(id, removed, 0, FAR);
+        positions.harvest(id, removed, 0, type(uint128).max, FAR);
         vm.expectRevert(IndexPositions.BelowMinimum.selector);
-        positions.harvest(id, 0, removed, FAR);
+        positions.harvest(id, 0, removed, type(uint128).max, FAR);
         // At a price of one a full range holds the same of each, about the liquidity.
-        assertEq(positions.harvest(id, removed / 2, removed / 2, FAR), removed);
+        assertEq(
+            positions.harvest(id, removed / 2, removed / 2, type(uint128).max, FAR), removed
+        );
         vm.stopPrank();
+    }
+
+    /// The maximum is inclusive, and a harvest it refuses changes nothing: a later harvest
+    /// removes the same amount.
+    function testHarvestMaximumBoundsTheRemoval() public {
+        _grow(share, 10);
+        uint128 removed = positions.harvestable(id);
+        assertGt(removed, 0);
+        (uint256 last0, uint256 last1) = _lasts(id);
+        vm.startPrank(alice);
+        vm.expectRevert(IndexPositions.AboveMaximum.selector);
+        positions.harvest(id, 0, 0, removed - 1, FAR);
+        (uint256 now0, uint256 now1) = _lasts(id);
+        assertEq(now0, last0, "baseline 0");
+        assertEq(now1, last1, "baseline 1");
+        assertEq(_liquidity(id), UNITS, "liquidity");
+        uint256 snapshot = vm.snapshotState();
+        assertEq(positions.harvest(id, 0, 0, type(uint128).max, FAR), removed, "unbounded");
+        vm.revertToState(snapshot);
+        assertEq(positions.harvest(id, 0, 0, removed, FAR), removed, "at the maximum");
+        vm.stopPrank();
+    }
+
+    /// The review's case: the price is pushed into the share's side of a concentrated range
+    /// after the owner read `harvestable`, so the harvest would remove more. Bounded by what
+    /// was read, it is refused.
+    function testHarvestMaximumRefusesAPushedPrice() public {
+        uint256 narrow = _open(bob, key, -1200, 1200, UNITS);
+        _grow(share, 10);
+        uint128 read = positions.harvestable(narrow);
+        assertGt(read, 0);
+        address other = _other();
+        IndexToken(other).mint(address(this), 1e30);
+        share.approve(address(swapper), FAR);
+        IndexToken(other).approve(address(swapper), FAR);
+        // Selling the share into the pool leaves the range holding more of it.
+        bool zeroForOne = Currency.unwrap(key.currency0) == address(share);
+        PoolSwapTest.TestSettings memory settings;
+        swapper.swap(
+            key,
+            IPoolManager.SwapParams(
+                zeroForOne,
+                -int256(uint256(UNITS / 100)),
+                zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            ),
+            settings,
+            ""
+        );
+        assertGt(positions.harvestable(narrow), read, "the push removes more");
+        vm.prank(bob);
+        vm.expectRevert(IndexPositions.AboveMaximum.selector);
+        positions.harvest(narrow, 0, 0, read, FAR);
+    }
+
+    function _other() internal view returns (address) {
+        address zero = Currency.unwrap(key.currency0);
+        return zero == address(share) ? Currency.unwrap(key.currency1) : zero;
     }
 
     /// The growth before the change is never harvested: the baseline is the index now.
@@ -145,7 +208,7 @@ contract IndexPositionsAccessTest is PositionsWorld {
         assertEq(last0 + last1, share.growthIndex());
         assertEq(positions.harvestable(id), 0);
         vm.prank(alice);
-        assertEq(positions.harvest(id, 0, 0, FAR), 0);
+        assertEq(positions.harvest(id, 0, 0, type(uint128).max, FAR), 0);
     }
 
     // ---------------------------------------------------------------- pools
@@ -219,7 +282,7 @@ contract IndexPositionsAccessTest is PositionsWorld {
         vm.expectRevert(IndexPositions.ZeroLiquidity.selector);
         positions.decrease(id, 0, 0, 0, FAR);
         vm.expectRevert(IndexPositions.DeadlinePassed.selector);
-        positions.harvest(id, 0, 0, block.timestamp - 1);
+        positions.harvest(id, 0, 0, type(uint128).max, block.timestamp - 1);
         vm.expectRevert(IndexPositions.AboveMaximum.selector);
         positions.increase(id, UNITS, 1, FAR, FAR);
         vm.expectRevert(IndexPositions.BelowMinimum.selector);

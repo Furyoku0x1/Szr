@@ -45,7 +45,7 @@ contract IndexPositionsHookTest is ArbitrageWorld {
             (, uint256 got) = share.swap(list[0], list[1], 5e22, true, 0, address(this), FAR);
             share.swap(list[1], list[0], got, true, 0, address(this), FAR);
         }
-        assertGt(positions.harvest(id, 0, 0, FAR), 0);
+        assertGt(positions.harvest(id, 0, 0, type(uint128).max, FAR), 0);
         assertEq(share.balanceOf(address(positions)), 0);
         assertEq(usd.balanceOf(address(positions)), 0);
     }

@@ -377,7 +377,11 @@ contract IndexLiquidityExtensionForkTest is Test {
     function _harvestSellRetire() internal returns (uint256 retired) {
         uint256 shares = index.balanceOf(address(ext));
         uint256 held = IERC20(szr).balanceOf(address(ext));
-        assertGt(ext.harvestIndexPosition(1, 0, 0, block.timestamp), 0, "harvested");
+        assertGt(
+            ext.harvestIndexPosition(1, 0, 0, type(uint128).max, block.timestamp),
+            0,
+            "harvested"
+        );
         uint256 harvested = index.balanceOf(address(ext)) - shares;
         bool zeroForOne = Currency.unwrap(key.currency0) == address(index);
         ext.swap(

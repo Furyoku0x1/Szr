@@ -117,13 +117,37 @@ contract BalancerHandler is Test {
         calls++;
     }
 
-    function donate(uint256 which, uint256 a, uint256 size) external {
+    /// The same fraction, up to 1%, of each pool's own balance of every token, to the pool
+    /// and its twin alike. A single-token donation is valued differently in two pools that
+    /// hold different mixes: it repairs the stale twin's mix before the arbitrage it is only
+    /// charged for at the end, which measures the twin's staleness, not the hook.
+    function donateBasket(uint256 which, uint256 size) external {
+        (IndexPool pool, IndexPool twin,,) = _pick(which, 0, 0);
+        uint256 fraction = bound(size, 1e12, 1e16);
+        _donateAll(pool, fraction);
+        _donateAll(twin, fraction);
+        calls++;
+    }
+
+    /// One token, up to 1% of the balanced pool's balance, the same amount to its twin: it
+    /// skews the pool, and the balancer closes the gap it opens.
+    function donateOneToken(uint256 which, uint256 a, uint256 size) external {
         (IndexPool pool, IndexPool twin, address token,) = _pick(which, a, 0);
         uint256 amount = _share(pool, token, size, 1);
         try pool.donate(token, amount) {
             try twin.donate(token, amount) { } catch { }
         } catch { }
         calls++;
+    }
+
+    function _donateAll(IndexPool target, uint256 fraction) internal {
+        address[] memory list = target.tokens();
+        uint256[] memory held = target.balances();
+        for (uint256 index; index < list.length; index++) {
+            uint256 amount = held[index] * fraction / 1e18;
+            if (amount == 0) continue;
+            try target.donate(list[index], amount) { } catch { }
+        }
     }
 
     /// A swap from a router that has marked a token, paying first or only after.
@@ -334,11 +358,11 @@ contract IndexBalancerInvariantTest is BalancerWorld {
         IndexToken(unit).mint(address(handler), 1e40);
         _pools();
         targetContract(address(handler));
-        bytes4[] memory actions = new bytes4[](14);
+        bytes4[] memory actions = new bytes4[](15);
         actions[0] = BalancerHandler.swap.selector;
         actions[1] = BalancerHandler.join.selector;
         actions[2] = BalancerHandler.exit.selector;
-        actions[3] = BalancerHandler.donate.selector;
+        actions[3] = BalancerHandler.donateBasket.selector;
         actions[4] = BalancerHandler.markedSwap.selector;
         actions[5] = BalancerHandler.keeper.selector;
         actions[6] = BalancerHandler.drainedKeeper.selector;
@@ -349,6 +373,7 @@ contract IndexBalancerInvariantTest is BalancerWorld {
         actions[11] = BalancerHandler.reroute.selector;
         actions[12] = BalancerHandler.wait.selector;
         actions[13] = BalancerHandler.swap.selector;
+        actions[14] = BalancerHandler.donateOneToken.selector;
         targetSelector(FuzzSelector(address(handler), actions));
     }
 

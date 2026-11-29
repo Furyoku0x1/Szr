@@ -21,6 +21,7 @@ import { IndexBalancer } from "../../src/index/IndexBalancer.sol";
 import { IndexMetric } from "../../src/index/IndexMetric.sol";
 import { IndexBalancerState } from "../../src/index/IndexBalancerState.sol";
 import { IndexSettings } from "../../src/index/IndexSettings.sol";
+import { IndexPlanner } from "../../src/index/IndexPlanner.sol";
 import { Cycle } from "../../src/index/IndexSizer.sol";
 import { SizingQuoter } from "./ArbitrageSizing.sol";
 import { MockMetricFactory } from "./metric/MockMetricPool.sol";
@@ -29,9 +30,9 @@ import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { HostileToken } from "./Routers.sol";
 import { IndexWorld, IndexToken } from "./IndexWorld.sol";
 
-/// @dev Deploys the balancer as the deploy script does: its Metric reader and settings module
-/// first, then the balancer from its artifact, so that no test contract carries its creation
-/// code.
+/// @dev Deploys the balancer as the deploy script does: its Metric reader, settings module and
+/// planner first, then the balancer. The planner and the balancer come from their artifacts,
+/// so that no test contract carries their creation code.
 function deployBalancer(
     Vm vm,
     IPoolManager manager,
@@ -40,10 +41,12 @@ function deployBalancer(
 ) returns (BalancerHarness) {
     IndexMetric metric = new IndexMetric(metricFactory);
     IndexSettings settings = new IndexSettings(manager, factory, metric);
+    address planner =
+        vm.deployCode("IndexPlanner.sol:IndexPlanner", abi.encode(manager, factory, metric));
     return BalancerHarness(
         payable(vm.deployCode(
                 "IndexBalancerWorld.sol:BalancerHarness",
-                abi.encode(manager, factory, metric, settings)
+                abi.encode(manager, factory, metric, settings, planner)
             ))
     );
 }
@@ -55,8 +58,9 @@ contract BalancerHarness is IndexBalancer {
         IPoolManager poolManager_,
         IndexPoolFactory factory_,
         IndexMetric metric_,
-        IndexSettings settings_
-    ) IndexBalancer(poolManager_, factory_, metric_, settings_) { }
+        IndexSettings settings_,
+        IndexPlanner planner_
+    ) IndexBalancer(poolManager_, factory_, metric_, settings_, planner_) { }
 
     function plan(address pool, address tokenA, address tokenB)
         external
@@ -500,7 +504,7 @@ abstract contract BalancerWorld is IndexWorld {
     }
 
     /// The best cycle input for `cycle`, by golden-section search over real quotes: the venues
-    /// through `SizingQuoter`, then the index pool quoted as the balancer (fee-free).
+    /// through `SizingQuoter`, then the index pool quoted at its fee, as every caller is.
     function _reference(IndexPool pool, Cycle memory cycle, uint256 ceiling)
         internal
         returns (uint256 best, uint256 most)

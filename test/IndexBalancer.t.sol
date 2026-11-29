@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { Vm } from "forge-std/Vm.sol";
+import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexBalancer } from "../src/index/IndexBalancer.sol";
@@ -38,12 +39,17 @@ contract IndexBalancerTest is BalancerWorld {
     /// profit is in the token taken out.
     function testCheapTokenWithTheUnitIsBoughtAndTheProfitDonated() public {
         _withUnit(1.05e18);
+        uint256 held = IndexToken(unit).balanceOf(address(pool));
         vm.recordLogs();
         uint256 profit = balancer.balance(address(pool), token, unit);
         assertGt(profit, 0, "profit");
         assertEq(pool.owed(token), profit * 3000 / 10_000, "30% to the protocol");
         assertEq(pool.unreleased(token), profit - profit * 3000 / 10_000, "the rest released");
-        assertEq(pool.owed(unit), 0, "nothing in the token paid in");
+        // The balancer pays the pool's fee on the units it pays in, as any swapper does.
+        uint256 paidIn = IndexToken(unit).balanceOf(address(pool)) - held;
+        uint256 cut = FixedPointMathLib.mulWadUp(paidIn, pool.swapFee()) * 1500 / 10_000;
+        assertGt(cut, 0, "a fee paid");
+        assertEq(pool.owed(unit), cut, "15% of the fee in the token paid in");
         assertLt(_distance(_poolPrice(pool, token, unit), 1.05e18), 0.01e18, "pool near venue");
         assertEq(_assertInvariants(pool), 1, "one swap");
     }

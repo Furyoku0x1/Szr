@@ -225,7 +225,11 @@ contract IndexSettings is IndexBalancerState {
             metric.check(address(uint160(word)), token, unit);
             return;
         }
-        (uint160 price,,,) = poolManager.getSlot0(_key(token, unit, word).toId());
+        PoolKey memory key = _key(token, unit, word);
+        // Checked here too, not only when a route is set, so a route announced before the
+        // rule cannot be applied.
+        if (key.tickSpacing < int24(int256(MIN_SPACING))) revert SpacingTooSmall();
+        (uint160 price,,,) = poolManager.getSlot0(key.toId());
         if (price == 0) revert NotInitialised();
     }
 

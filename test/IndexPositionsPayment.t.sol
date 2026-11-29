@@ -52,7 +52,7 @@ contract EtherOwner {
     }
 
     function harvest() external returns (uint128) {
-        return positions.harvest(id, 0, 0, 1e30);
+        return positions.harvest(id, 0, 0, type(uint128).max, 1e30);
     }
 
     receive() external payable {
@@ -130,7 +130,7 @@ contract IndexPositionsPaymentTest is PositionsWorld {
     function testReentryDuringAnEtherPaymentGetsNothing() public {
         uint256 id = owner.id();
         bytes[] memory calls = new bytes[](6);
-        calls[0] = abi.encodeCall(IndexPositions.harvest, (id, 0, 0, FAR));
+        calls[0] = abi.encodeCall(IndexPositions.harvest, (id, 0, 0, type(uint128).max, FAR));
         calls[1] = abi.encodeCall(IndexPositions.decrease, (id, 1e18, 0, 0, FAR));
         calls[2] = abi.encodeCall(IndexPositions.collect, (id));
         calls[3] = abi.encodeCall(IndexPositions.increase, (id, 1e18, FAR, FAR, FAR));

@@ -121,7 +121,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         vm.expectRevert(LiquidityExtension.NotManager.selector);
         iext.collectIndexPosition(id);
         vm.expectRevert(LiquidityExtension.NotManager.selector);
-        iext.harvestIndexPosition(id, 0, 0, FAR);
+        iext.harvestIndexPosition(id, 0, 0, type(uint128).max, FAR);
         vm.expectRevert(LiquidityExtension.NotManager.selector);
         iext.joinIndex(address(index), 1e18, two, FAR);
         vm.expectRevert(LiquidityExtension.NotManager.selector);
@@ -206,7 +206,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         _grow();
         uint256 share = index.balanceOf(address(iext));
         uint256 held = szr.balanceOf(address(iext));
-        uint128 removed = iext.harvestIndexPosition(id, 0, 0, FAR);
+        uint128 removed = iext.harvestIndexPosition(id, 0, 0, type(uint128).max, FAR);
         assertGt(removed, 0);
         assertGt(index.balanceOf(address(iext)), share, "shares arrived");
         assertGt(szr.balanceOf(address(iext)), held, "SZR arrived");
@@ -219,6 +219,16 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         assertEq(left, 0);
     }
 
+    function testHarvestPassesTheMaximum() public {
+        uint256 id = _open();
+        _grow();
+        uint128 removed = positions.harvestable(id);
+        assertGt(removed, 0);
+        vm.expectRevert(IndexPositions.AboveMaximum.selector);
+        iext.harvestIndexPosition(id, 0, 0, removed - 1, FAR);
+        assertEq(iext.harvestIndexPosition(id, 0, 0, removed, FAR), removed);
+    }
+
     /// The protocol's loop: harvest INDEX/SZR, sell the shares for SZR through a
     /// registered route, and retire it through Core.
     function testHarvestSellAndRetire() public {
@@ -226,7 +236,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         _grow();
         uint256 share = index.balanceOf(address(iext));
         uint256 held = szr.balanceOf(address(iext));
-        iext.harvestIndexPosition(id, 0, 0, FAR);
+        iext.harvestIndexPosition(id, 0, 0, type(uint128).max, FAR);
         uint256 shares = index.balanceOf(address(iext)) - share;
         iext.registerRoute(key);
         bool zeroForOne = Currency.unwrap(key.currency0) == address(index);
@@ -303,7 +313,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
 
     function _assertHarvestPaysEther(uint256 id) internal {
         uint256 before = address(iext).balance;
-        assertGt(iext.harvestIndexPosition(id, 0, 0, FAR), 0);
+        assertGt(iext.harvestIndexPosition(id, 0, 0, type(uint128).max, FAR), 0);
         assertGt(address(iext).balance, before, "harvested ETH here");
         _assertNoEther();
     }

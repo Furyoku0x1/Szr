@@ -110,7 +110,7 @@ contract IndexPoolForkTest is Test {
         uint256 shares = pool.balanceOf(alice);
         uint256 wethBefore = IERC20(weth).balanceOf(alice);
         vm.prank(alice);
-        uint128 removed = positions.harvest(id, 0, 0, FAR);
+        uint128 removed = positions.harvest(id, 0, 0, type(uint128).max, FAR);
         console2.log("liquidity harvested", removed);
         assertApproxEqRel(removed, uint256(UNITS) * f / 2e18, 1e6, "f / 2");
         // At a price of one, the position holds `UNITS` of each, so each payment is the

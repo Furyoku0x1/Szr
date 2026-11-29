@@ -174,17 +174,25 @@ contract IndexPositions is ReentrancyGuard, IUnlockCallback {
     /// baselines, and pays it to the owner. What is paid includes the position's accrued v4
     /// fees, which the removal collects. `min0` and `min1` bound the principal removed only,
     /// and apply when nothing is, so a harvest that rounds to nothing can be refused.
+    /// The share removed is valued at the pool's current price, which anyone can push just
+    /// before the harvest to make it remove more; `maxLiquidity` caps the liquidity removed
+    /// so the owner can hold it to what `harvestable` reported. `type(uint128).max` means
+    /// no cap.
     /// @dev Strict: it reverts if an index share's growth index cannot be read.
-    function harvest(uint256 id, uint256 min0, uint256 min1, uint256 deadline)
-        external
-        nonReentrant
-        returns (uint128 liquidityRemoved)
-    {
+    function harvest(
+        uint256 id,
+        uint256 min0,
+        uint256 min1,
+        uint128 maxLiquidity,
+        uint256 deadline
+    ) external nonReentrant returns (uint128 liquidityRemoved) {
         _checkDeadline(deadline);
         Record storage entry = _owned(id);
         uint256 now0;
         uint256 now1;
         (liquidityRemoved, now0, now1) = _harvestable(entry, id);
+        // Checked before the baselines move, so a refused harvest leaves the growth intact.
+        if (liquidityRemoved > maxLiquidity) revert AboveMaximum();
         entry.last0 = now0;
         entry.last1 = now1;
         uint256 amount0;

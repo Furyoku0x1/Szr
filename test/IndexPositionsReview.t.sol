@@ -84,8 +84,10 @@ contract HostileHook {
 /// @dev The review round's cases: an index that cannot be read, a price far from one, a
 /// fee-on-transfer token and a hook that calls back in.
 contract IndexPositionsReviewTest is PositionsWorld {
-    /// A donation past the index's bound makes `growthIndex` revert. The owner can still
-    /// decrease and is paid both currencies; only a harvest, which needs the index, reverts.
+    /// A donation past the index's bound is now refused (`BalanceTooHigh`), so a real pool's
+    /// index can always be read. An index that cannot be read is made with a mocked revert:
+    /// the owner can still decrease and is paid both currencies; only a harvest, which needs
+    /// the index, reverts.
     function testAnUnreadableIndexNeverLocksLiquidity() public {
         IndexPool share = _pool(_pair(0, 18), _weights(99e16, 1e16), 1e6, address(0), 0);
         PoolKey memory key = _venue(address(share), _plain(), address(0));
@@ -96,8 +98,9 @@ contract IndexPositionsReviewTest is PositionsWorld {
             ? share.tokens()[0]
             : share.tokens()[1];
         IndexToken(whole).mint(address(this), 1e62);
+        vm.expectRevert(IndexPool.BalanceTooHigh.selector);
         share.donate(whole, 1e62);
-        vm.warp(block.timestamp + 3 days);
+        vm.mockCallRevert(address(share), abi.encodeCall(IndexPool.growthIndex, ()), "");
         vm.expectRevert();
         share.growthIndex();
         address zero = Currency.unwrap(key.currency0);
@@ -115,7 +118,7 @@ contract IndexPositionsReviewTest is PositionsWorld {
         positions.increase(id, 1e18, FAR, FAR, FAR);
         vm.prank(alice);
         vm.expectRevert();
-        positions.harvest(id, 0, 0, FAR);
+        positions.harvest(id, 0, 0, type(uint128).max, FAR);
         // A new position is refused while the index cannot be read.
         vm.prank(alice);
         vm.expectRevert();
@@ -142,7 +145,7 @@ contract IndexPositionsReviewTest is PositionsWorld {
         uint256 v1 = s - a;
         uint256 p = (f0 * v0 + f1 * v1) / (v0 + v1);
         vm.prank(alice);
-        uint128 removed = positions.harvest(id, 0, 0, FAR);
+        uint128 removed = positions.harvest(id, 0, 0, type(uint128).max, FAR);
         assertApproxEqRel(removed, uint256(UNITS) * p / 1e18, 1e6, "p at a price near 10");
         _assertEmpty(key);
     }

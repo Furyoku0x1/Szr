@@ -13,7 +13,6 @@ import { PoolId, PoolIdLibrary } from "v4-core/types/PoolId.sol";
 import { Currency } from "v4-core/types/Currency.sol";
 import { IIndexHook } from "../interfaces/IIndexHook.sol";
 import { IMetricPool, IMetricSwapCallback } from "../interfaces/metric/IMetricPool.sol";
-import { SizingWalk } from "../arbitrage/lib/SizingWalk.sol";
 import { V4Read } from "../arbitrage/lib/V4Read.sol";
 import { IndexPool } from "./IndexPool.sol";
 import { IndexPoolFactory } from "./IndexPoolFactory.sol";
@@ -21,6 +20,7 @@ import { Cycle, IndexCycle, IndexSizer } from "./IndexSizer.sol";
 import { IndexMetric } from "./IndexMetric.sol";
 import { IndexBalancerState } from "./IndexBalancerState.sol";
 import { IndexSettings } from "./IndexSettings.sol";
+import { IndexPlanner } from "./IndexPlanner.sol";
 
 /// @notice The hook that keeps an index pool in line with outside prices. Before and after
 /// every swap, and whenever a keeper asks, it trades the pool against plain Uniswap v4 pools
@@ -36,29 +36,14 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     using StateLibrary for IPoolManager;
     using TransientStateLibrary for IPoolManager;
 
-    /// A token's best venue each way: what one unit of it sells for (`bid`, square-root
-    /// units per token after fees), what one unit buys of it (`ask`, square-root tokens per
-    /// unit after fees), the mid price of the `bid` venue, and the two routes.
-    struct Quote {
-        uint256 bid;
-        uint256 ask;
-        uint256 worth;
-        uint256 bidRoute;
-        uint256 askRoute;
-        uint256[5] bidBook;
-        uint256[5] askBook;
-    }
-
     uint256 public constant TRIES = 5; // the walk's size, the whole gap, 1/2, 1/4, 1/8
     uint256 public constant BENCH_TIME = 3 minutes;
     uint256 public constant BENCH_ESCAPE = 2; // a gap this many times the failed one is tried
     uint256 public constant MAX_SHARE = IndexCycle.MAX_SHARE; // of a balance, in one cycle
 
-    /// @dev The arbitrage hook's figures: the walk's gas, the least a try is started with,
-    /// and a square-root gap (a 16x price) beyond which a venue is broken, not cheap.
+    /// @dev The arbitrage hook's figures: the walk's gas, and the least a try is started with.
     uint256 internal constant SIZING_GAS = 240_000;
     uint256 internal constant ATTEMPT_GAS = 150_000;
-    uint256 internal constant MAX_EDGE = 4e18;
     /// The least gap acted on, as a multiple of the pool's swap fee (WAD).
     uint256 public constant FEE_FLOOR = 2e18;
     /// @dev Below this on entry nothing is tried, so a starved call returns instead of
@@ -69,11 +54,6 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     uint256 internal constant END_GAS = 40_000;
     uint256 internal constant WAD = V4Read.WAD;
     uint256 internal constant Q96 = V4Read.Q96;
-    uint256 internal constant Q192 = V4Read.Q192;
-    uint256 internal constant MAX_CYCLE_RATE = SizingWalk.MAX_CYCLE_RATE;
-    /// @dev The most a Metric price read may use. A real read costs about 104,000 the first
-    /// time in a transaction.
-    uint256 internal constant METRIC_READ_GAS = 300_000;
     /// @dev The most Metric venues one call drops: every one a pair can have.
     uint256 internal constant MAX_DROPS = 2 * MAX_VENUES;
     uint256 internal constant ENTERED_SLOT = uint256(keccak256("IndexBalancer.entered"));
@@ -88,6 +68,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
 
     IndexSizer public immutable sizer;
     address public immutable settings;
+    address public immutable planner;
 
     /// The one Metric pool whose callback may be answered, only while the balancer is calling
     /// it, with what it is to be paid in and, for the cycle's first trade, a hash of the
@@ -109,8 +90,6 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// What stopped the last round's tries: a pool manager short of what it owed, or a
     /// Metric pool that would not trade.
     bool internal transient lastDrained;
-    /// Whether a Metric venue read this call was locked: the call is inside a swap on it.
-    bool internal transient metricLocked;
     address internal transient lastRefused;
     /// The pair and gap of the first round this call whose Metric venue would not trade, so
     /// that a pair with nothing left to fall back on is set aside as if its tries had failed.
@@ -129,15 +108,16 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         address indexed pool, address indexed pay, address indexed take, uint256 gap
     );
 
-    /// @dev `metric_` and `settings_` are deployed first and passed in: with them inside, the
-    /// balancer's creation code would pass the 49,152-byte limit. The settings module must
-    /// share this balancer's pool manager, factory and reader, or it would check routes
-    /// against other contracts.
+    /// @dev `metric_`, `settings_` and `planner_` are deployed first and passed in: with them
+    /// inside, the balancer's creation code would pass the 49,152-byte limit. Both modules
+    /// must share this balancer's pool manager, factory and reader, or they would check and
+    /// price routes against other contracts.
     constructor(
         IPoolManager poolManager_,
         IndexPoolFactory factory_,
         IndexMetric metric_,
-        IndexSettings settings_
+        IndexSettings settings_,
+        IndexPlanner planner_
     ) IndexBalancerState(poolManager_, factory_, metric_) {
         if (address(poolManager_) == address(0)) revert ZeroAddress();
         if (address(factory_) == address(0)) revert ZeroAddress();
@@ -145,8 +125,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (settings_.poolManager() != poolManager_) revert WrongModule();
         if (settings_.factory() != factory_) revert WrongModule();
         if (settings_.metric() != metric_) revert WrongModule();
+        if (planner_.poolManager() != poolManager_) revert WrongModule();
+        if (planner_.factory() != factory_) revert WrongModule();
+        if (planner_.metric() != metric_) revert WrongModule();
         sizer = new IndexSizer(poolManager_);
         settings = address(settings_);
+        planner = address(planner_);
     }
 
     /// @dev Every call the balancer does not answer itself, the creator's settings and their
@@ -293,10 +277,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     {
         if (width == 0) return false;
         Limits memory limits = limitSet[cycle.pool];
-        // Never a gap smaller than twice the pool's own fee. A cycle closing a gap g donates
-        // about g/2 of what it moves, so at twice the fee it gives the pool no less than a
-        // fee-paying swap would: a creator walking their own venue up step by step cannot
-        // trade the pool more cheaply than by paying its fee (M-1).
+        // Never a gap smaller than twice the pool's own fee. The balancer pays that fee on
+        // its pool leg, so a narrower gap would mostly be tried, lose and be set aside.
         uint256 floor = IndexPool(cycle.pool).swapFee() * FEE_FLOOR / WAD;
         if (limits.minimumGap > floor) floor = limits.minimumGap;
         if (width < floor) return false;
@@ -522,10 +504,11 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     /// @dev Sell `spend` of `take` for units and the units for `pay`, on v4 or Metric, swap
-    /// all of that `pay` for `take` in the index pool fee-free, pay the `spend` of `take` owed,
-    /// and donate what is left to the pool. Every leg is exact input, and nothing is taken
-    /// from the pool manager that it does not already owe. When the first trade is on Metric
-    /// the rest runs inside its callback and Metric is paid at the end of it.
+    /// all of that `pay` for `take` in the index pool, paying its fee as any swapper does, pay
+    /// the `spend` of `take` owed, and donate what is left to the pool. Every leg is exact
+    /// input, and nothing is taken from the pool manager that it does not already owe. When
+    /// the first trade is on Metric the rest runs inside its callback and Metric is paid at
+    /// the end of it.
     function _cycle(Cycle memory cycle) internal returns (uint256 profit, uint256) {
         uint256 open = poolManager.getNonzeroDeltaCount();
         bool onMetric = _firstPool(cycle) != address(0);
@@ -585,7 +568,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// gives for `spend`; `spend` becomes what Metric really asked.
     function _metricLast(Cycle memory cycle) internal returns (uint256 received) {
         uint256 units = sizer.metricOut(cycle.sellBook, cycle.take < cycle.unit, cycle.spend);
-        if (units == 0) revert Incomplete();
+        // A reading that gives nothing for the size is the venue's failure: it is dropped.
+        if (units == 0) revert MetricFailed(cycle.sellPool);
         uint256 amount = _exactIn(cycle.buy, cycle.unit, units, cycle.edge);
         _takeOwed(cycle.pay, amount);
         received = _poolLeg(cycle, amount);
@@ -666,7 +650,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         return uint256(uint128(-got));
     }
 
-    /// @dev The index pool leg: all of `amount` of `pay` in, exact input, fee-free.
+    /// @dev The index pool leg: all of `amount` of `pay` in, exact input, at the pool's fee.
+    /// The hook's call is not hooked again.
     function _poolLeg(Cycle memory cycle, uint256 amount) internal returns (uint256 received) {
         SafeTransferLib.safeApprove(cycle.pay, cycle.pool, amount);
         (, received) = IndexPool(cycle.pool)
@@ -708,19 +693,6 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             }
         }
         revert MetricFailed(pool);
-    }
-
-    /// @dev Whether the last call reverted with exactly `size` bytes starting `selector`.
-    function _revertedWith(bytes4 selector, uint256 size) internal pure returns (bool) {
-        bytes32 word;
-        assembly ("memory-safe") {
-            if eq(returndatasize(), size) {
-                let ptr := mload(0x40)
-                returndatacopy(ptr, 0, 4)
-                word := mload(ptr)
-            }
-        }
-        return bytes4(word) == selector;
     }
 
     /// @dev The address argument of the last call's 36-byte revert.
@@ -772,261 +744,21 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     /// @dev The cheaper side of the pair and everything a try needs, with the cycle's gap
-    /// as a price (WAD). Zero when there is no gap or nothing to read.
+    /// as a price (WAD), planned by `IndexPlanner` on this contract's storage. A failure in
+    /// it is passed on unchanged, as it would be were the planning done here.
     function _plan(address pool, address tokenA, address tokenB, address[] memory skip)
         internal
-        returns (Cycle memory cycle, uint256 found)
+        returns (Cycle memory, uint256)
     {
-        address unit = units[pool];
-        if (unit == address(0)) return (cycle, 0);
-        if (tokenA == tokenB) return (cycle, 0);
-        cycle.pool = pool;
-        cycle.unit = unit;
-        cycle.take = tokenA;
-        cycle.pay = tokenB;
-        if (!_state(cycle)) return (cycle, 0);
-        (Quote memory quoteA, Quote memory quoteB) = _quotes(pool, tokenA, tokenB, unit, skip);
-        found = _orient(cycle, quoteA, quoteB);
-    }
-
-    /// @dev Turns a cycle laid out with `tokenA` taken out the way its gap runs, if either
-    /// way has one, and gives it its venues.
-    function _orient(Cycle memory cycle, Quote memory quoteA, Quote memory quoteB)
-        internal
-        pure
-        returns (uint256)
-    {
-        uint256 rateBA =
-            _root(cycle.balanceTake * cycle.weightPay, cycle.balancePay * cycle.weightTake);
-        uint256 rateAB =
-            _root(cycle.balancePay * cycle.weightTake, cycle.balanceTake * cycle.weightPay);
-        (uint256 gapA, uint256 edgeA) = _gap(rateBA, quoteA.bid, quoteB.ask);
-        (uint256 gapB, uint256 edgeB) = _gap(rateAB, quoteB.bid, quoteA.ask);
-        if (gapA == 0) {
-            if (gapB == 0) return 0;
-        }
-        if (gapA > gapB) {
-            (cycle.edge, cycle.rate) = (edgeA, rateBA);
-            _venues(cycle, quoteA, quoteB);
-            return gapA;
-        }
-        (cycle.take, cycle.pay) = (cycle.pay, cycle.take);
-        (cycle.balanceTake, cycle.balancePay) = (cycle.balancePay, cycle.balanceTake);
-        (cycle.weightTake, cycle.weightPay) = (cycle.weightPay, cycle.weightTake);
-        (cycle.edge, cycle.rate) = (edgeB, rateAB);
-        _venues(cycle, quoteB, quoteA);
-        return gapB;
-    }
-
-    function _venues(Cycle memory cycle, Quote memory taken, Quote memory paid) internal pure {
-        uint256 sell = taken.bidRoute;
-        uint256 buy = paid.askRoute;
-        if (sell & METRIC_FLAG == 0) cycle.sell = _key(cycle.take, cycle.unit, sell);
-        if (sell & METRIC_FLAG != 0) {
-            (cycle.sellPool, cycle.sellBook) = (address(uint160(sell)), taken.bidBook);
-            // Its input is `take`: the pool's token0 when the route's token is.
-            cycle.sellZero = sell & TOKEN_FIRST != 0;
-        }
-        if (buy & METRIC_FLAG == 0) cycle.buy = _key(cycle.pay, cycle.unit, buy);
-        if (buy & METRIC_FLAG != 0) {
-            (cycle.buyPool, cycle.buyBook) = (address(uint160(buy)), paid.askBook);
-            // Its input is the unit: the pool's token0 when the route's token is not.
-            cycle.buyZero = buy & TOKEN_FIRST == 0;
-        }
-        cycle.worth = taken.worth;
-        cycle.askRate = paid.ask;
-    }
-
-    /// @dev The two tokens' balances and weights, `take` as laid out being `tokenA`. A
-    /// balance too large for the sizing arithmetic, or a pool that cannot be read, is
-    /// nothing to balance.
-    function _state(Cycle memory cycle) internal view returns (bool) {
-        address[] memory list = IndexPool(cycle.pool).tokens();
-        uint256 indexA = list.length;
-        uint256 indexB = list.length;
-        for (uint256 index; index < list.length; index++) {
-            if (list[index] == cycle.take) indexA = index;
-            if (list[index] == cycle.pay) indexB = index;
-        }
-        if (indexA == list.length) return false;
-        if (indexB == list.length) return false;
-        // `balances` refuses to be read while the pool is mid-swap.
-        try IndexPool(cycle.pool).balances() returns (uint256[] memory held) {
-            (cycle.balanceTake, cycle.balancePay) = (held[indexA], held[indexB]);
-        } catch {
-            return false;
-        }
-        uint256[] memory weights = IndexPool(cycle.pool).weights();
-        (cycle.weightTake, cycle.weightPay) = (weights[indexA], weights[indexB]);
-        if (cycle.balanceTake == 0) return false;
-        if (cycle.balancePay == 0) return false;
-        if (cycle.balanceTake > type(uint128).max) return false;
-        return cycle.balancePay <= type(uint128).max;
-    }
-
-    /// @dev Both tokens' venues: every v4 venue's price in one call to the pool manager, and
-    /// each Metric venue by its own call.
-    function _quotes(
-        address pool,
-        address tokenA,
-        address tokenB,
-        address unit,
-        address[] memory skip
-    ) internal returns (Quote memory quoteA, Quote memory quoteB) {
-        uint256[] memory routesA = tokenA == unit ? new uint256[](0) : live[pool][tokenA];
-        uint256[] memory routesB = tokenB == unit ? new uint256[](0) : live[pool][tokenB];
-        uint256 countA = routesA.length;
-        uint256[] memory routes = new uint256[](countA + routesB.length);
-        address[] memory owners = new address[](routes.length);
-        for (uint256 index; index < routes.length; index++) {
-            bool isA = index < countA;
-            owners[index] = isA ? tokenA : tokenB;
-            routes[index] = isA ? routesA[index] : routesB[index - countA];
-        }
-        (bytes32[] memory words, uint256[5][] memory books) =
-            _prices(owners, routes, unit, skip);
-        quoteA = _best(tokenA, unit, routesA, words, books, 0);
-        quoteB = _best(tokenB, unit, routesB, words, books, countA);
-    }
-
-    /// @dev Every route's price as a v4 state word, and each Metric route's whole reading.
-    function _prices(
-        address[] memory owners,
-        uint256[] memory routes,
-        address unit,
-        address[] memory skip
-    ) internal returns (bytes32[] memory words, uint256[5][] memory books) {
-        words = new bytes32[](routes.length);
-        books = new uint256[5][](routes.length);
-        bytes32[] memory slots = new bytes32[](routes.length);
-        uint256 plain;
-        for (uint256 index; index < routes.length; index++) {
-            uint256 word = routes[index];
-            if (word & METRIC_FLAG != 0) {
-                // A venue dropped earlier in this call has no price.
-                books[index][0] = 1;
-                if (_skipped(skip, address(uint160(word)))) continue;
-                words[index] = _metricWord(owners[index], unit, word, books[index]);
-                continue;
-            }
-            PoolKey memory key = _key(owners[index], unit, word);
-            slots[plain++] = StateLibrary._getPoolStateSlot(key.toId());
-        }
-        _fill(words, books, slots, plain);
-    }
-
-    function _skipped(address[] memory skip, address venue) internal pure returns (bool) {
-        for (uint256 index; index < skip.length; index++) {
-            if (skip[index] == venue) return true;
-        }
-        return false;
-    }
-
-    /// @dev The v4 venues' state words, read in one call, into the places Metric's left.
-    function _fill(
-        bytes32[] memory words,
-        uint256[5][] memory books,
-        bytes32[] memory slots,
-        uint256 plain
-    ) internal view {
-        if (plain == 0) return;
-        assembly ("memory-safe") {
-            mstore(slots, plain)
-        }
-        bytes32[] memory loaded = poolManager.extsload(slots);
-        uint256 next;
-        for (uint256 index; index < words.length; index++) {
-            if (books[index][0] != 0) continue;
-            if (words[index] != bytes32(0)) continue;
-            if (next == plain) break;
-            words[index] = loaded[next++];
-        }
-    }
-
-    /// @dev A Metric venue read as a v4 state word (its price, and its fee where a v4 pool
-    /// keeps its own), with the whole reading kept for sizing. No price if the read fails.
-    function _metricWord(address token, address unit, uint256 word, uint256[5] memory book)
-        internal
-        returns (bytes32)
-    {
-        address low = token < unit ? token : unit;
-        try metric.read{ gas: METRIC_READ_GAS }(address(uint160(word)), low) returns (
-            uint256[5] memory answer
-        ) {
-            for (uint256 index; index < 5; index++) {
-                book[index] = answer[index];
-            }
-            return bytes32(answer[0] | answer[1] << 208);
-        } catch {
-            // Marked as read, so the v4 words are not put in its place.
-            book[0] = 1;
-            if (_revertedWith(IndexMetric.Locked.selector, 4)) metricLocked = true;
-            return bytes32(0);
-        }
-    }
-
-    /// @dev The arbitrage hook's comparison of prices after fees: the best venue each way,
-    /// of either kind. The unit is its own price, and needs no venue.
-    function _best(
-        address token,
-        address unit,
-        uint256[] memory routes,
-        bytes32[] memory words,
-        uint256[5][] memory books,
-        uint256 offset
-    ) internal pure returns (Quote memory quote) {
-        if (token == unit) {
-            (quote.bid, quote.ask, quote.worth) = (Q96, Q96, Q96);
-            return quote;
-        }
-        bool tokenFirst = token < unit;
-        for (uint256 index; index < routes.length; index++) {
-            (uint256 rate, uint24 fee, uint24 levy) =
-                V4Read._unpack(words[offset + index], tokenFirst);
-            if (rate == 0) continue;
-            uint256 keep = V4Read._keepFast(V4Read._swapFee(fee, levy));
-            uint256 bid = FixedPointMathLib.fullMulDiv(rate, keep, WAD);
-            uint256 ask = FixedPointMathLib.fullMulDiv(Q192 / rate, keep, WAD);
-            if (bid > quote.bid) {
-                (quote.bid, quote.bidRoute, quote.worth) = (bid, routes[index], rate);
-                quote.bidBook = books[offset + index];
-            }
-            if (ask > quote.ask) {
-                (quote.ask, quote.askRoute) = (ask, routes[index]);
-                quote.askBook = books[offset + index];
+        (bool ok, bytes memory data) = planner.delegatecall(
+            abi.encodeCall(IndexPlanner.plan, (pool, tokenA, tokenB, skip))
+        );
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(data, 0x20), mload(data))
             }
         }
-    }
-
-    /// @dev A cycle's gap from its three square-root rates: as a price for the comparison
-    /// with `minimumGap`, and as a square root for the legs' price limits.
-    function _gap(uint256 rate, uint256 bid, uint256 ask)
-        internal
-        pure
-        returns (uint256 priceGap, uint256 edge)
-    {
-        if (rate == 0) return (0, 0);
-        if (bid == 0) return (0, 0);
-        if (ask == 0) return (0, 0);
-        uint256 half = FixedPointMathLib.fullMulDiv(rate, bid, Q96);
-        if (half > MAX_CYCLE_RATE) return (0, 0);
-        uint256 cycleRate = FixedPointMathLib.fullMulDiv(half, ask, Q96);
-        if (cycleRate <= Q96) return (0, 0);
-        edge = FixedPointMathLib.fullMulDiv(cycleRate - Q96, WAD, Q96);
-        if (edge > MAX_EDGE) return (0, 0);
-        priceGap = FixedPointMathLib.fullMulDiv(edge, 2 * WAD + edge, WAD);
-    }
-
-    /// @dev `sqrt(numerator / denominator)` as a Q96 square-root price, or zero outside the
-    /// band the pricing arithmetic is safe in.
-    function _root(uint256 numerator, uint256 denominator) internal pure returns (uint256) {
-        if (denominator == 0) return 0;
-        if (numerator / denominator >= 1 << 64) return 0;
-        uint256 root =
-            FixedPointMathLib.sqrt(FixedPointMathLib.fullMulDiv(numerator, Q192, denominator));
-        if (root < V4Read.MIN_RATE) return 0;
-        if (root > V4Read.MAX_RATE) return 0;
-        return root;
+        return abi.decode(data, (Cycle, uint256));
     }
 
     /// @dev What of `take` closes the whole gap in the index pool alone, as the cycle's

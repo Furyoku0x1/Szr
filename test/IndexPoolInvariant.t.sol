@@ -8,10 +8,10 @@ import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexToken, IndexWorld, MockIndexHook } from "./utils/IndexWorld.sol";
 
-/// @dev Random swaps of both kinds (by holders, paying the fee, and by the hook, fee-free),
-/// joins, exits with deferrals, claims, donations, protocol payouts, pauses and time jumps.
-/// Each action checks what it must and records a break instead of reverting, so the
-/// invariants report it. Calls the pool refuses are caught: refusing is always allowed.
+/// @dev Random swaps of both kinds (by holders and by the hook, both paying the fee), joins,
+/// exits with deferrals, claims, donations, protocol payouts, pauses and time jumps. Each
+/// action checks what it must and records a break instead of reverting, so the invariants
+/// report it. Calls the pool refuses are caught: refusing is always allowed.
 contract IndexHandler is Test {
     using FixedPointMathLib for uint256;
 
@@ -75,14 +75,37 @@ contract IndexHandler is Test {
         uint256 given = _given(i, o, amount, exactIn);
         int256 before = _value();
         uint256[] memory owedBefore = _owed();
-        try hook.swapAsHook(list[i], list[o], given, exactIn, exactIn ? 0 : FAR) {
+        try hook.swapAsHook(list[i], list[o], given, exactIn, exactIn ? 0 : FAR) returns (
+            uint256 amountIn, uint256
+        ) {
             hookSwaps++;
             _afterSwap(before, i, o);
-            _checkUnchanged(owedBefore, count);
+            _checkHookOwed(owedBefore, i, amountIn, exactIn);
         } catch { }
     }
 
-    /// The hook's fee-free trades there and back, every combination of kinds. They are kept:
+    /// The hook's own swap pays the fee as a holder's does, and calls no hook, so nothing is
+    /// donated meanwhile: only the token in's cut moves, exactly so for an exact input.
+    function _checkHookOwed(uint256[] memory before, uint256 i, uint256 amountIn, bool exactIn)
+        internal
+    {
+        uint256 cut = amountIn.mulWadUp(pool.swapFee()) * 15 / 100;
+        for (uint256 index; index < count; index++) {
+            uint256 owed = pool.owed(list[index]);
+            if (index != i) {
+                if (owed != before[index]) owedMovedWrongly = true;
+                continue;
+            }
+            if (exactIn) {
+                if (owed != before[index] + cut) owedMovedWrongly = true;
+                continue;
+            }
+            if (owed < before[index]) owedMovedWrongly = true;
+            if (owed > before[index] + cut + 2) owedMovedWrongly = true;
+        }
+    }
+
+    /// The hook's trades there and back, every combination of kinds. They are kept:
     /// a snapshot undone inside a handler call does not reliably keep what is written after.
     function hookRoundTrip(uint256 seed, uint256 amount, bool firstExactIn, bool backExactIn)
         external
@@ -235,12 +258,12 @@ contract IndexHandler is Test {
     }
 
     /// Invariant 7 for a holder's swap: only the token in's cut, at most 15% of the fee,
-    /// plus whatever the honest hook donated meanwhile.
+    /// plus whatever the honest hook's own swap and donation added meanwhile.
     function _checkSwapOwed(uint256[] memory before, uint256 i, uint256 amountIn) internal {
         for (uint256 index; index < count; index++) {
             uint256 owed = pool.owed(list[index]);
             if (owed < before[index]) owedMovedWrongly = true;
-            uint256 allowed = _hookDonationCut(index);
+            uint256 allowed = _hookDonationCut(index) + _hookSwapCut(index);
             if (index == i) allowed += amountIn.mulWadUp(pool.swapFee()) * 15 / 100 + 2;
             if (owed > before[index] + allowed) owedMovedWrongly = true;
         }
@@ -301,6 +324,13 @@ contract IndexHandler is Test {
         hook.setAction(list[i], list[o], amount);
         uint256 donated = pool.balances()[o] / (1000 + (action >> 32) % 100_000);
         hook.setDonation(list[o], donated);
+    }
+
+    /// The protocol's cut of the honest hook's own swap, which pays the fee as any does.
+    function _hookSwapCut(uint256 index) internal view returns (uint256) {
+        if (hook.mode() != MockIndexHook.Mode.Honest) return 0;
+        if (hook.actIn() != list[index]) return 0;
+        return hook.actAmount().mulWadUp(pool.swapFee()) * 15 / 100 + 2;
     }
 
     function _hookDonationCut(uint256 index) internal view returns (uint256) {
@@ -452,7 +482,7 @@ abstract contract IndexInvariantBase is IndexWorld {
 
     function invariant_actions() public view {
         assertFalse(handler.valueFell(), "value function fell");
-        assertFalse(handler.roundTripProfited(), "fee-free round trip profited");
+        assertFalse(handler.roundTripProfited(), "hook round trip profited");
         assertFalse(handler.perShareFell(), "balance per share fell");
         assertFalse(handler.joinExitProfited(), "join and exit profited");
         assertFalse(handler.donationSniped(), "donation taken in one transaction");

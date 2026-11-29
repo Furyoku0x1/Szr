@@ -10,6 +10,7 @@ import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { PoolId, PoolIdLibrary } from "v4-core/types/PoolId.sol";
 import { Currency } from "v4-core/types/Currency.sol";
 import { SizingWalk } from "../arbitrage/lib/SizingWalk.sol";
+import { IndexPool } from "./IndexPool.sol";
 
 /// Everything one try of the index balancer needs, read once before the tries. `pay` is the
 /// token that is dear in the pool, which the balancer pays in, and `take` the cheap one it
@@ -76,6 +77,9 @@ contract IndexSizer {
     using PoolIdLibrary for PoolKey;
 
     uint256 internal constant Q96 = 1 << 96;
+    /// @dev A WAD fee in pips (millionths), and where a v4 state word keeps its pool's fee.
+    uint256 internal constant WAD_PER_PIP = 1e12;
+    uint256 internal constant FEE_BIT = 208;
 
     IPoolManager public immutable poolManager;
 
@@ -139,8 +143,9 @@ contract IndexSizer {
     /// of the log price at size zero gives a reserve of `pay` of
     /// `2 × balancePay × weightTake / (weightTake + weightPay)`, which at equal weights is the
     /// balance itself, and there the leg is exact. It has no ticks and ends at its target, so
-    /// the walk never reads the pool manager for it.
-    function _indexLeg(Cycle calldata cycle) internal pure returns (SizingWalk.Leg memory leg) {
+    /// the walk never reads the pool manager for it. It charges the pool's swap fee, which
+    /// the balancer pays like any swapper, in pips rounded up, as a v4 fee is taken.
+    function _indexLeg(Cycle calldata cycle) internal view returns (SizingWalk.Leg memory leg) {
         leg.id = bytes32(uint256(uint160(cycle.pool)));
         leg.zeroForOne = true;
         uint256 reserve = FixedPointMathLib.fullMulDiv(
@@ -148,7 +153,8 @@ contract IndexSizer {
         );
         uint256 units = FixedPointMathLib.fullMulDiv(reserve, cycle.rate, Q96);
         if (units > type(uint128).max) revert SizingWalk.Unsizable();
-        SizingWalk._read(leg, cycle.rate, units, cycle.edge);
+        uint256 pips = FixedPointMathLib.divUp(IndexPool(cycle.pool).swapFee(), WAD_PER_PIP);
+        SizingWalk._read(leg, cycle.rate | pips << FEE_BIT, units, cycle.edge);
         leg.target = SqrtPriceMath.getNextSqrtPriceFromAmount0RoundingUp(
             leg.price, leg.liquidity, IndexCycle._most(cycle), true
         );

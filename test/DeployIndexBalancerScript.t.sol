@@ -8,6 +8,7 @@ import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 import { IndexBalancer } from "../src/index/IndexBalancer.sol";
 import { IndexSettings } from "../src/index/IndexSettings.sol";
+import { IndexPlanner } from "../src/index/IndexPlanner.sol";
 import { IndexMetric } from "../src/index/IndexMetric.sol";
 import { IndexSizer } from "../src/index/IndexSizer.sol";
 import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
@@ -41,6 +42,11 @@ contract DeployIndexBalancerScriptTest is Test {
         assertEq(address(balancer.metric().factory()), address(metricFactory));
         assertEq(address(balancer.sizer().poolManager()), address(manager));
         assertGt(balancer.settings().code.length, 0, "settings module");
+        assertGt(balancer.planner().code.length, 0, "planner module");
+        // Called directly, the planner reads its own empty storage and plans nothing.
+        (, uint256 found) = IndexPlanner(balancer.planner())
+            .plan(address(1), address(2), address(3), new address[](0));
+        assertEq(found, 0, "a direct call plans nothing");
         // The settings answer at the balancer's own address, on its storage.
         assertEq(IndexSettings(address(balancer)).unitOf(address(1)), address(0));
         // The printed codehashes are reproducible: the same build deployed with the same
@@ -54,6 +60,8 @@ contract DeployIndexBalancerScriptTest is Test {
             address(balancer.sizer()).codehash,
             "sizer"
         );
+        IndexPlanner planner = new IndexPlanner(manager, factory, balancer.metric());
+        assertEq(address(planner).codehash, balancer.planner().codehash, "planner");
         // What the manager is told to do works.
         factory.setHookApproved(address(balancer), gas);
         assertEq(factory.approvedHookGas(address(balancer)), gas);

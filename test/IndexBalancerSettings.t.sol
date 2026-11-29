@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { console } from "forge-std/console.sol";
+import { Vm } from "forge-std/Vm.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IHooks } from "v4-core/interfaces/IHooks.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
@@ -273,21 +274,23 @@ contract IndexBalancerSettingsTest is BalancerWorld {
         balancer.attempt(cycle);
     }
 
-    /// The review's walk-up (M-1), made adversarial: the creator's own fee-free venue, set
-    /// before the start at the pool's price, is pushed each step to just over the gap in
-    /// force (`FEE_FLOOR` times the pool's fee), and a keeper call follows, until the venue
-    /// reaches the market at 1.05. The last gap, under the floor, is traded by nobody, so the
-    /// walk-up is compared with a fee-paying swap to the same end price: the pool is given no
-    /// less than that swap's fee.
-    function testWalkUpGivesThePoolNoLessThanItsFee() public {
+    /// The review's walk-up (finding 2), made adversarial: the creator's own zero-fee venue,
+    /// one deep position set before the start at the pool's price, is pushed each step to
+    /// just over the gap in force (`FEE_FLOOR` times the pool's fee), and a keeper call
+    /// follows, until the venue reaches the market at 1.05. The balancer pays the pool's fee,
+    /// so over the walk the pool's `growthIndex` rises by no less than it does in an
+    /// identical pool through which a fee-paying swapper makes the balancer's swaps.
+    function testWalkUpGrowsThePoolNoLessThanAFeePayingSwapper() public {
         settings.setUnit(address(fresh), unit);
         settings.setLimits(address(fresh), 0, 0);
         PoolKey memory own = _venue(token, unit, 1e18, DEEP, 0);
         settings.setRoutes(address(fresh), token, _routes(own));
         fresh.start(_amounts(1000e18, 1000e18), 1e24, FAR);
-        uint256 snapshot = vm.snapshotState();
+        IndexPool twin = _twin();
+        uint256 before = fresh.growthIndex();
         uint256 floor = fresh.swapFee() * balancer.FEE_FLOOR() / 1e18;
         uint256 steps;
+        vm.recordLogs();
         while (_venuePrice(own, token) < 1.05e18) {
             uint256 target = _poolPrice(fresh, token, unit) * (1e18 + floor) / 1e18;
             target = target * (1e18 + 1e12) / 1e18;
@@ -297,30 +300,53 @@ contract IndexBalancerSettingsTest is BalancerWorld {
             steps++;
             if (steps == 400) break;
         }
-        uint256 given = _given(fresh);
-        uint256 end = _poolPrice(fresh, token, unit);
-        vm.revertToState(snapshot);
-        uint256 fee = _feeToReach(end);
-        console.log("steps", steps);
-        console.log("pool price at the end of the walk-up (WAD)", end);
-        console.log("fee a swap to that price pays (units)", fee);
-        console.log("given to the pool by the walk-up (units at 1.05)", given);
-        console.log("given / fee (WAD)", given * 1e18 / fee);
-        assertGe(given, fee, "no less than the fee");
+        uint256 cycles = _replay(twin);
+        uint256 paid = twin.growthIndex();
+        // Before any donation is released the fee alone is counted, so the profit the
+        // balancer donates cannot stand in for a fee it did not pay.
+        uint256 feesOnly = fresh.growthIndex();
+        vm.warp(block.timestamp + fresh.DONATION_RELEASE());
+        uint256 walked = fresh.growthIndex();
+        console.log("steps, cycles", steps, cycles);
+        console.log(
+            "pool price at the end of the walk-up (WAD)", _poolPrice(fresh, token, unit)
+        );
+        console.log("growth index: fees only, all released", feesOnly, walked);
+        console.log("growth index: fee-paying swapper", paid);
+        assertGt(cycles, steps / 2, "the balancer followed the walk");
+        assertGt(paid, before, "the swapper's fees grew the twin");
+        assertGe(feesOnly, paid, "the fee paid in full");
+        assertGt(walked, paid, "and the profit on top");
     }
 
-    /// The fee a fee-paying swap pays to take the equal-weight pool from its start to `price`
-    /// units per token. The amount is computed: the units in, net of the fee, that leave the
-    /// pool's product unchanged at that price, `sqrt(price * bUnit * bToken) - bUnit`.
-    function _feeToReach(uint256 price) internal returns (uint256) {
-        uint256[] memory held = fresh.balances();
-        (uint256 tokenHeld, uint256 unitHeld) =
-            token < unit ? (held[0], held[1]) : (held[1], held[0]);
-        uint256 after_ = FixedPointMathLib.sqrt(price * unitHeld / 1e18 * tokenHeld);
-        uint256 net = after_ - unitHeld;
-        uint256 gross = FixedPointMathLib.fullMulDivUp(net, 1e18, 1e18 - fresh.swapFee());
-        (uint256 paidIn,) = _swap(fresh, unit, token, gross, true);
-        return paidIn * fresh.swapFee() / 1e18;
+    /// An identical pool with no hook, started as `fresh` was.
+    function _twin() internal returns (IndexPool twin) {
+        address[] memory list = fresh.tokens();
+        twin = _create(list, _equal(2), fresh.swapFee(), address(0), 0);
+        IndexToken(token).approve(address(twin), type(uint256).max);
+        IndexToken(unit).approve(address(twin), type(uint256).max);
+        twin.start(_amounts(1000e18, 1000e18), 1e24, FAR);
+        assertEq(twin.growthIndex(), fresh.growthIndex(), "identical pools");
+    }
+
+    /// Makes each of the balancer's swaps in `fresh`, from the recorded logs, through `twin`
+    /// as an ordinary swapper, exact input. Returns how many there were.
+    function _replay(IndexPool twin) internal returns (uint256 cycles) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 by = bytes32(uint256(uint160(address(balancer))));
+        for (uint256 index; index < logs.length; index++) {
+            Vm.Log memory entry = logs[index];
+            if (entry.emitter != address(fresh)) continue;
+            if (entry.topics.length != 4) continue;
+            if (entry.topics[0] != IndexPool.Swapped.selector) continue;
+            if (entry.topics[1] != by) continue;
+            address tokenIn = address(uint160(uint256(entry.topics[2])));
+            address tokenOut = address(uint160(uint256(entry.topics[3])));
+            (uint256 amountIn,,) = abi.decode(entry.data, (uint256, uint256, uint256));
+            IndexToken(tokenIn).mint(address(this), amountIn);
+            twin.swap(tokenIn, tokenOut, amountIn, true, 0, address(this), FAR);
+            cycles++;
+        }
     }
 
     /// Buys the token on `key` up to exactly `target` units per token.
@@ -341,12 +367,5 @@ contract IndexBalancerSettingsTest is BalancerWorld {
             ""
         );
         return true;
-    }
-
-    /// Everything donated to the pool, the protocol's share included, in units at 1.05.
-    function _given(IndexPool target) internal view returns (uint256) {
-        uint256 tokens = target.owed(token) + target.unreleased(token);
-        uint256 units = target.owed(unit) + target.unreleased(unit);
-        return units + tokens * 105 / 100;
     }
 }
