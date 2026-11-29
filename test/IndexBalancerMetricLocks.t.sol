@@ -161,14 +161,17 @@ contract IndexBalancerMetricLocksTest is BalancerWorld {
 
     /// Metric first and v4 second against a thin v4 venue: the cycle runs the v4 trade
     /// first and takes only what it leaves owed, so an honest swap is never blocked, deep
-    /// venue or thin. With a minimum profit no cycle reaches, every size is tried, the
-    /// whole gap included, which a thin venue could never have paid for.
+    /// venue or thin. With every cycle failing at its last step, the donation, every size is
+    /// tried, the whole gap included, which a thin venue could never have paid for.
     function testThinSecondVenueNeverBlocksAnHonestSwap() public {
         for (uint256 run; run < 3; run++) {
             uint256 snapshot = vm.snapshotState();
-            uint256 least = run == 2 ? 1e30 : 0;
-            (IndexPool mixed, address[] memory list) =
-                _metricThenV4(run == 1 ? DEEP : 1e19, least);
+            (IndexPool mixed, address[] memory list) = _metricThenV4(run == 1 ? DEEP : 1e19, 0);
+            if (run == 2) {
+                vm.mockCallRevert(
+                    address(mixed), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+                );
+            }
             vm.recordLogs();
             (bool ok,) = address(mixed)
                 .call(
@@ -179,6 +182,7 @@ contract IndexBalancerMetricLocksTest is BalancerWorld {
             assertTrue(ok, "the swap goes through");
             if (run < 2) assertGe(_assertInvariants(mixed), 1, "and is balanced");
             if (run == 2) assertEq(_assertInvariants(mixed), 0, "nothing paid enough");
+            vm.clearMockedCalls();
             vm.revertToState(snapshot);
         }
     }
@@ -196,8 +200,7 @@ contract IndexBalancerMetricLocksTest is BalancerWorld {
         router.run(router.DRAIN(), list[1], 0, keeper);
         assertEq(router.profit(), 0, "keeper: nothing");
         assertEq(_assertInvariants(mixed), 0, "no swap");
-        (uint64 until,) =
-            settings.benched(keccak256(abi.encode(address(mixed), list[1], list[0])));
+        (uint64 until,) = balancer.benchedPair(address(mixed), list[1], list[0]);
         assertEq(until, 0, "nothing set aside");
     }
 
@@ -260,7 +263,12 @@ contract IndexBalancerMetricLocksTest is BalancerWorld {
 
     function testGasOfFiveFailedTriesWithAMetricLeg() public {
         MockBinPool venue = _metricVenue(token, unit, 1.05e18, 2000e18, true);
-        _attachRoutes(pool, unit, token, _metricRoutes(address(venue)), 1e15, 1e30);
+        _attachRoutes(pool, unit, token, _metricRoutes(address(venue)), 1e15, 0);
+        // Every try runs the whole cycle and fails at the donation: the walk predicts a
+        // profit, so the candidate is tried at every size.
+        vm.mockCallRevert(
+            address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+        );
         vm.cool(address(venue));
         assertEq(_measure("five failed tries, Metric", pool, token, unit), 0, "five tries");
         _assertClean(pool);

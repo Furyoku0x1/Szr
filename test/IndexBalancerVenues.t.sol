@@ -37,9 +37,9 @@ contract IndexBalancerVenuesTest is BalancerWorld {
         assertGe(_assertInvariants(pool), 1, "balanced");
         uint256 price = _poolPrice(pool, token, unit);
         assertLt(_distance(price, 1.05e18), 0.01e18, "closed against the good venue");
-        (uint64 until,) = settings.benched(keccak256(abi.encode(address(pool), unit, token)));
+        (uint64 until,) = balancer.benchedPair(address(pool), unit, token);
         assertEq(until, 0, "nothing set aside");
-        (until,) = settings.benched(keccak256(abi.encode(address(pool), token, unit)));
+        (until,) = balancer.benchedPair(address(pool), token, unit);
         assertEq(until, 0, "nothing set aside");
     }
 

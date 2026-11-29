@@ -32,8 +32,14 @@ contract DeployIndexBalancerScriptTest is Test {
         metricFactory = new MockMetricFactory();
     }
 
+    /// From its artifact, so that this contract does not carry the script's creation code,
+    /// which with the balancer's and its modules' inside passes Foundry's size limit.
+    function _script() internal returns (DeployIndexBalancer) {
+        return DeployIndexBalancer(deployCode("DeployIndexBalancer.s.sol:DeployIndexBalancer"));
+    }
+
     function test_deploysTheBalancerAndItsModules() public {
-        DeployIndexBalancer script = new DeployIndexBalancer();
+        DeployIndexBalancer script = _script();
         uint32 gas = script.HOOK_GAS();
         IndexBalancer balancer =
             script.run(manager, factory, IMetricFactory(address(metricFactory)), gas);
@@ -44,8 +50,8 @@ contract DeployIndexBalancerScriptTest is Test {
         assertGt(balancer.settings().code.length, 0, "settings module");
         assertGt(balancer.planner().code.length, 0, "planner module");
         // Called directly, the planner reads its own empty storage and plans nothing.
-        (, uint256 found) = IndexPlanner(balancer.planner())
-            .plan(address(1), address(2), address(3), new address[](0));
+        (, uint256 found,,) = IndexPlanner(balancer.planner())
+            .plan(address(1), address(2), address(3), new address[](0), balancer.sizer());
         assertEq(found, 0, "a direct call plans nothing");
         // The settings answer at the balancer's own address, on its storage.
         assertEq(IndexSettings(address(balancer)).unitOf(address(1)), address(0));
@@ -68,7 +74,7 @@ contract DeployIndexBalancerScriptTest is Test {
     }
 
     function test_revertsOnMissingInputs() public {
-        DeployIndexBalancer script = new DeployIndexBalancer();
+        DeployIndexBalancer script = _script();
         IMetricFactory metric = IMetricFactory(address(metricFactory));
         vm.expectRevert(DeployIndexBalancer.MissingPoolManager.selector);
         script.run(IPoolManager(address(0xdead)), factory, metric, 1);

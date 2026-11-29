@@ -108,6 +108,7 @@ contract ConservationHandler is Test {
 
     function _end(Watch memory watch) internal {
         Vm.Log[] memory logs = vm.getRecordedLogs();
+        _seen(logs);
         for (uint256 index; index < logs.length; index++) {
             Vm.Log memory entry = logs[index];
             if (entry.emitter == address(hook)) _hookEvent(entry);
@@ -127,6 +128,9 @@ contract ConservationHandler is Test {
         }
         _checkEmpty();
     }
+
+    /// A subclass reads what a call logged before the accounting does.
+    function _seen(Vm.Log[] memory logs) internal virtual { }
 
     function _hookEvent(Vm.Log memory entry) internal {
         if (entry.topics[0] == ArbitrageLogic.Arbitraged.selector) {

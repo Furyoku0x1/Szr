@@ -42,6 +42,23 @@ abstract contract IndexBalancerState {
     uint256 internal constant SPACING_SHIFT = 184;
     uint256 internal constant METRIC_FLAG = 1 << 208;
     uint256 internal constant TOKEN_FIRST = 1 << 209;
+    /// The least gap acted on, as a multiple of the pool's swap fee (WAD).
+    uint256 public constant FEE_FLOOR = 2e18;
+    /// @dev The arbitrage hook's figures: the walk's gas, and the least a try is started with.
+    uint256 internal constant SIZING_GAS = 240_000;
+    uint256 internal constant ATTEMPT_GAS = 150_000;
+    /// @dev Kept back after the tries for setting a pair aside.
+    uint256 internal constant END_GAS = 40_000;
+    /// @dev The most sizings one plan makes: the most candidates a plan can have.
+    uint256 internal constant MAX_SIZED = 9;
+    /// A gap this many times the one that failed is tried though set aside.
+    uint256 public constant BENCH_ESCAPE = 2;
+    /// @dev Left over after each sizing, so that the last one still leaves the tries room for
+    /// one try and the ends. Between the last sizing and the tries' budget the planner
+    /// compares and returns, the balancer decodes the cycle, reads the floor and the bench
+    /// and releases a waiting payment: 20,000 to 40,000 in the tests' hook gas sweep,
+    /// with room to spare for cold reads and the 64th each call keeps back.
+    uint256 internal constant SIZING_RESERVE = ATTEMPT_GAS + END_GAS + 60_000;
 
     IPoolManager public immutable poolManager;
     IndexPoolFactory public immutable factory;
@@ -130,6 +147,19 @@ abstract contract IndexBalancerState {
             }
         }
         return bytes4(word) == selector;
+    }
+
+    /// @dev The bench of one candidate: the pair taken one way round on two venues, named by
+    /// their route words (zero for a token that is the unit). A bare pair's key, of the pool
+    /// and the two tokens alone, is the bench of a pair whose Metric venues all refused.
+    function _candidateKey(
+        address pool,
+        address pay,
+        address take,
+        uint256 sellRoute,
+        uint256 buyRoute
+    ) internal pure returns (bytes32) {
+        return keccak256(abi.encode(pool, pay, take, sellRoute, buyRoute));
     }
 
     function _key(address token, address unit, uint256 word)

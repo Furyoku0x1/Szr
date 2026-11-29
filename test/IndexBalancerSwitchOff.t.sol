@@ -57,7 +57,7 @@ contract IndexBalancerSwitchOffTest is BalancerWorld, IUnlockCallback {
     }
 
     function _pair(address pay, address take) internal view returns (uint64 until) {
-        (until,) = settings.benched(keccak256(abi.encode(address(pool), pay, take)));
+        (until,) = balancer.benchedPair(address(pool), pay, take);
     }
 
     /// With the pool manager's whole balance of the units the cycle is owed borrowed away,
@@ -156,7 +156,7 @@ contract IndexBalancerSwitchOffTest is BalancerWorld, IUnlockCallback {
     function testRouterThatTookMostIsBlockedOnlyBeyondWhatIsLeft() public {
         _gapped(1.05e18);
         (Cycle memory cycle,) = balancer.plan(address(pool), token, unit);
-        uint256 size = balancer.sizer().size(cycle);
+        (uint256 size,,) = balancer.sizer().size(cycle);
         (PoolKey[] memory path, address[] memory inputs) = _path(cycle);
         uint256 owed = quoter.quote(path, inputs, size);
         uint256 held = IndexToken(unit).balanceOf(address(manager));

@@ -1374,7 +1374,8 @@ abstract contract ArbitrageLogic {
             }
             (uint256 pick, Plan memory plan) = _bestOf(run);
             if (plan.score == 0) {
-                run.failures = FAILURES_COVERED + 1;
+                // A follow is one covered unit, so the rule is not ended before its read.
+                run.failures++;
                 if (!_followMany(run)) break;
                 continue;
             }
@@ -1411,8 +1412,10 @@ abstract contract ArbitrageLogic {
         }
         run.profits[pick] += gained;
         run.earned = true;
-        // One full cycle in any book ends the rule for all of them.
-        run.failures = piece ? run.failures + 1 : FAILURES_COVERED + 1;
+        // Before a swap, three cycles of any kind across all books end the rule for all of
+        // them. After it, one full cycle does.
+        if (run.before) run.failures++;
+        else run.failures = piece ? run.failures + 1 : FAILURES_COVERED + 1;
         // The profit stays a credit, which later cycles through this token must leave alone.
         _setCredited(run.bases[pick], run.profits[pick]);
         if (!_reprice(book, plan)) {
@@ -1486,9 +1489,9 @@ abstract contract ArbitrageLogic {
     /// something it only goes on while enough gas would be left for the swap and for the
     /// search after it, so that giving a swap more gas can never make it fail. That holds
     /// for one hooked swap, not for a transaction of several, and for ordinary pools. Until
-    /// a cycle has worked in full, three have failed or worked in part, or a round has found
-    /// nothing left, every stop for gas fails the swap instead (`_required`). The empty
-    /// round ends that rule before the follow, whose read is not in the reserve.
+    /// a cycle has worked in full after the swap, or three cycles or follows have run
+    /// before it, every stop for gas fails the swap instead (`_required`). An empty round
+    /// that leads to a follow counts as one of the three, so the follow's read is covered.
     /// @dev `payer` is whoever is swapping (zero for `arb` and `sweep`). If they have marked
     /// a token as synced with the pool manager, that is dealt with before the first cycle;
     /// see `_release`.
@@ -1515,15 +1518,14 @@ abstract contract ArbitrageLogic {
             }
             Plan memory plan = _best(book);
             if (plan.score == 0) {
-                failures = FAILURES_COVERED + 1;
-                // Nothing left here. The pool at `plan.index` (the venue, or the plain limit
-                // end of an exchanged plan) has moved and may have opened a gap with the
-                // pools it is compared with, so look from there next.
+                // Nothing left here. A follow counts as one covered cycle, so the rule is not
+                // ended before its read. The pool at `plan.index` has moved: look from there.
+                failures++;
                 if (next == book.length) break;
                 book = _book(book[next].id, book[next].partner, false);
                 next = book.length;
-                // Never lowered: before a swap it also holds back gas for the search
-                // after it, which prices the first pool's venues, not this one's.
+                // Never lowered: before a swap it also holds back gas for the search after
+                // it, which prices the first pool's venues, not this one's.
                 uint256 again = _floorHere(book.length, before);
                 if (again > floor) floor = again;
                 continue;
@@ -1545,7 +1547,8 @@ abstract contract ArbitrageLogic {
                 continue;
             }
             profit += gained;
-            failures = piece ? failures + 1 : FAILURES_COVERED + 1;
+            // Before a swap every cycle counts; after it only a partial one does.
+            failures = (before ? true : piece) ? failures + 1 : FAILURES_COVERED + 1;
             // Short of gas to ask again about what the cycle moved: stop with the profit.
             if (!_reprice(book, plan)) {
                 _starve(failures, capped, before);
@@ -1715,12 +1718,12 @@ abstract contract ArbitrageLogic {
         return resync;
     }
 
-    /// @dev The search before a swap must get past `FAILURES_COVERED` cycles that failed or
-    /// closed only part of the gap, since the swapper would gain from it standing aside and
-    /// chooses the gas. A cycle that worked in full, or a round with nothing left to try,
-    /// ends it at once by setting `failures` to the bound. The search after a swap only has
-    /// to make its first attempt, whatever it closes: gas for more is not reserved, and
-    /// requiring it could make more gas fail where less succeeded.
+    /// @dev The search before a swap must get past `FAILURES_COVERED` cycles of any kind,
+    /// failed, partial or full, since the swapper would gain from it standing aside and
+    /// chooses the gas: up to three are required. An empty round that leads to a follow
+    /// counts as one of them. The search after a swap only has to make its first attempt,
+    /// and a full cycle ends it; gas for more is not reserved, and requiring it could make
+    /// more gas fail where less succeeded.
     function _required(uint256 failures, bool before) internal pure returns (bool) {
         return failures < (before ? FAILURES_COVERED + 1 : 1);
     }

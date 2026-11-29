@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import { PoolSwapTest } from "v4-core/test/PoolSwapTest.sol";
+import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
+import { TickMath } from "v4-core/libraries/TickMath.sol";
+import { ArbitrageLogic } from "../src/arbitrage/ArbitrageLogic.sol";
 import { console2 } from "forge-std/console2.sol";
 import { ArbitrageGasDifferential } from "./utils/ArbitrageGasDifferential.sol";
 
@@ -52,6 +56,8 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
         uint256 p1bE1;
         uint256 p1bE2;
         uint256 p1bE7;
+        uint256 e8Worlds;
+        uint256 p1bE8;
         uint256 gasUsed;
         int256 worst;
         uint256[4] skipped;
@@ -64,11 +70,13 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
         if (report.multi) totals.multi++;
         if (report.many) totals.many++;
         if (report.e7) totals.e7Worlds++;
+        if (report.e8) totals.e8Worlds++;
         totals.p1a += report.p1a;
         totals.p2 += report.p2;
         if (report.worst > totals.worst) totals.worst = report.worst;
         if (report.p1b != 0) {
             if (report.e7) totals.p1bE7++;
+            else if (report.e8) totals.p1bE8++;
             else if (report.e1) totals.p1bE1++;
             else if (report.e2) totals.p1bE2++;
             else totals.p1bUntagged++;
@@ -122,7 +130,11 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
         console2.log("  worlds that made a searchMany", totals.many);
         console2.log("  worlds that used every round (E7)", totals.e7Worlds);
         console2.log("  P1a", totals.p1a, "P2", totals.p2);
+        console2.log(
+            "  worlds with three covered units at the lowest gas (E8)", totals.e8Worlds
+        );
         console2.log("  P1b untagged", totals.p1bUntagged, "E7", totals.p1bE7);
+        console2.log("  P1b E8", totals.p1bE8);
         console2.log("  P1b E1", totals.p1bE1, "E2", totals.p1bE2);
         console2.log("  gas per world (EVM)", totals.gasUsed / (totals.ran + 1));
         console2.log(
@@ -131,7 +143,7 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
         );
     }
 
-    /// Realistic, well-funded: P1a, P2 and P1b are asserted (E7 worlds apart).
+    /// Realistic, well-funded: P1a, P2 and P1b are asserted (E7 and E8 worlds apart).
     function testRealisticWellFunded() public {
         _loop(false, true);
     }
@@ -163,6 +175,86 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
     function _replay(uint256 seed, bool adv, bool real) internal {
         Report memory report = _world(seed, adv, real);
         assertEq(report.p1a + report.p2, 0, report.text);
-        if (!report.e7) assertEq(report.p1b, 0, report.text);
+        if (!report.e7) {
+            if (!report.e8) assertEq(report.p1b, 0, report.text);
+        }
+    }
+
+    /// Whether a swap at `gas` reverted with the hook's own `InsufficientGas`. The pool
+    /// manager wraps a hook's error, so look for its selector inside the data. State is put
+    /// back.
+    function _failsForGas(Swap memory swap, uint256 gas) internal returns (bool found) {
+        uint256 snapshot = vm.snapshotState();
+        _coolAll(swap.pool);
+        PoolSwapTest.TestSettings memory settings;
+        (bool ok, bytes memory data) = address(swapper).call{ gas: gas }(
+            abi.encodeCall(
+                swapper.swap,
+                (
+                    swap.pool,
+                    IPoolManager.SwapParams(
+                        swap.zeroForOne,
+                        -int256(swap.amount),
+                        swap.zeroForOne
+                            ? TickMath.MIN_SQRT_PRICE + 1
+                            : TickMath.MAX_SQRT_PRICE - 1
+                    ),
+                    settings,
+                    ""
+                )
+            )
+        );
+        vm.revertToState(snapshot);
+        if (ok) return false;
+        bytes4 wanted = ArbitrageLogic.InsufficientGas.selector;
+        for (uint256 index; index + 4 <= data.length; index++) {
+            bytes4 word;
+            assembly ("memory-safe") {
+                word := mload(add(add(data, 32), index))
+            }
+            if (word == wanted) return true;
+        }
+    }
+
+    /// A seed's world must settle at `passes` with what full gas gives the swapper, and the
+    /// gas it used to settle at, `failed`, must now fail for gas. Each replay is a world the
+    /// differential fuzzer found a swapper keeping a second gap in, before the rule changed.
+    function _pin(uint256 seed, uint256 passes, uint256 failed) internal {
+        Swap memory swap = this.build(seed, false, true);
+        uint256 world = vm.snapshotState();
+        Outcome memory full = this.runOnce(swap, FULL, false);
+        vm.revertToState(world);
+        Outcome memory kept = this.runOnce(swap, passes, false);
+        vm.revertToState(world);
+        assertTrue(kept.ok, "it settles at the lowest gas");
+        assertEq(kept.gain, full.gain, "with what full gas gives");
+        assertTrue(_failsForGas(swap, failed), "the old lowest gas now fails for gas");
+    }
+
+    /// Replay 1940's world goes through `searchMany`, whose empty round used to end the
+    /// required rule before the follow (docs/specs/hook-required-three-cycles.md, amendment).
+    function testReplay1940FollowCountsAsACoveredCycle() public virtual {
+        _pin(1940, 5_997_460, 5_873_046);
+    }
+
+    /// Replay 2128 and 3566179306157907288: one full cycle used to end the rule before a swap.
+    function testReplay2128ThreeCyclesAreRequired() public virtual {
+        _pin(2128, 5_188_769, 4_566_699);
+    }
+
+    function testReplay3566ThreeCyclesAreRequired() public virtual {
+        _pin(3566179306157907288, 4_939_941, 4_442_285);
+    }
+
+    /// Replay 16448720777911385: a cycle, a follow and a cycle cover three units, so the lowest
+    /// gas passes while full gas goes on to a fourth, and the swapper keeps 0.082 WETH. Accepted
+    /// as class E8 (docs/specs/hook-logic-properties.md): the world is tagged, and P1b is not
+    /// asserted for it.
+    function testReplayE8() public virtual {
+        Report memory report = _world(16448720777911385, false, true);
+        assertTrue(report.valid, "the world builds");
+        assertEq(report.p1a + report.p2, 0, report.text);
+        assertTrue(report.e8, "tagged E8");
+        assertGt(report.p1b, 0, "the gain is real");
     }
 }

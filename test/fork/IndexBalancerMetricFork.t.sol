@@ -276,15 +276,18 @@ contract IndexBalancerMetricForkTest is IndexBalancerForkBase {
     }
 
     /// The worst failure: both tokens on Metric and v4, both Metric pools quoting but
-    /// refusing to trade, and a minimum profit no cycle reaches, so each Metric venue is
-    /// dropped in turn and the v4 ladder of five tries runs to the end.
+    /// refusing to trade, and every cycle failing at its last step, the donation, so each
+    /// Metric venue is dropped in turn and the v4 ladder of five tries runs to the end. A
+    /// minimum profit no cycle reaches would leave every candidate dead and try nothing.
     function testGasWorstFailure() public onlyFork {
         if (!_metricLive(METRIC_NVDA)) return;
         if (!_metricLive(METRIC_TSLA)) return;
         (kinds[NVDA], kinds[TSLA]) = (BOTH, BOTH);
-        minimumProfit = 1e30;
         address[] memory list = _three(NVDA, TSLA);
         IndexPool pool = _pool(list, _equalWeights(3), 300_000, _indexOf(list, NVDA), 0.03e18);
+        vm.mockCallRevert(
+            address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+        );
         vm.mockCallRevert(METRIC_NVDA, abi.encodeWithSelector(IMetricPool.swap.selector), "no");
         vm.mockCallRevert(METRIC_TSLA, abi.encodeWithSelector(IMetricPool.swap.selector), "no");
         uint256 used = _hookCall(pool, NVDA, TSLA);

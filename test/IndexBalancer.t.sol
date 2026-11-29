@@ -148,7 +148,7 @@ contract IndexBalancerTest is BalancerWorld {
         assertEq(pool.balances()[1], held[1], "balances unchanged");
         assertEq(pool.owed(unit), 0, "no donation");
         assertEq(pool.owed(token), 0, "no donation");
-        (uint64 until,) = settings.benched(keccak256(abi.encode(address(pool), unit, token)));
+        (uint64 until,) = balancer.benchedPair(address(pool), unit, token);
         assertEq(until, 0, "a keeper call sets nothing aside");
     }
 
@@ -332,7 +332,7 @@ contract IndexBalancerTest is BalancerWorld {
     function testFirstTryThatPaysStands() public {
         _withUnit(1.05e18);
         (Cycle memory cycle,) = balancer.plan(address(pool), token, unit);
-        uint256 walked = balancer.sizer().size(cycle);
+        (uint256 walked,,) = balancer.sizer().size(cycle);
         assertGt(walked, 0, "the walk sizes it");
         vm.recordLogs();
         balancer.balance(address(pool), token, unit);

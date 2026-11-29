@@ -38,7 +38,7 @@ contract IndexBalancerHardeningTest is BalancerWorld {
     /// The same hooked swap, with a gap open against a good venue, in pools given more and
     /// more hook gas: it never reverts for the hook's sake.
     function testMoreHookGasNeverMakesTheSwapRevert() public {
-        uint32[9] memory gases = [
+        uint32[10] memory gases = [
             uint32(150_000),
             300_000,
             500_000,
@@ -47,7 +47,8 @@ contract IndexBalancerHardeningTest is BalancerWorld {
             1_500_000,
             2_000_000,
             3_000_000,
-            4_200_000
+            4_200_000,
+            5_200_000
         ];
         for (uint256 index; index < gases.length; index++) {
             uint256 snapshot = vm.snapshotState();
@@ -172,9 +173,9 @@ contract IndexBalancerHardeningTest is BalancerWorld {
         assertGe(_assertInvariants(other), 1, "balanced through the fallback");
         uint256 price = _poolPrice(other, first, second);
         assertLt(_distance(price, 1.05e18), 0.01e18, "closed against the fallback");
-        (uint64 until,) = settings.benched(keccak256(abi.encode(address(other), second, first)));
+        (uint64 until,) = balancer.benchedPair(address(other), second, first);
         assertEq(until, 0, "nothing set aside");
-        (until,) = settings.benched(keccak256(abi.encode(address(other), first, second)));
+        (until,) = balancer.benchedPair(address(other), first, second);
         assertEq(until, 0, "nothing set aside");
     }
 }

@@ -21,7 +21,8 @@ import { IndexPool } from "./IndexPool.sol";
 /// its pool in `sellPool` or `buyPool` (zero for v4), whether its input is that pool's token0,
 /// and its reading as one v4 range (`IndexMetric.read`: price, fee, liquidity, lower, upper,
 /// in the order of a v4 pool of the same tokens). `askRate` is `buy`'s square-root price of
-/// `pay` per unit after fees.
+/// `pay` per unit after fees. `sellRoute` and `buyRoute` are the two venues' route words as
+/// stored, zero for a token that is the unit: with the pair they name the cycle's bench.
 struct Cycle {
     address pool;
     address pay;
@@ -45,6 +46,8 @@ struct Cycle {
     uint256 askRate;
     uint256[5] sellBook;
     uint256[5] buyBook;
+    uint256 sellRoute;
+    uint256 buyRoute;
 }
 
 /// @notice What the balancer and its sizer share about a cycle's limits.
@@ -88,16 +91,23 @@ contract IndexSizer {
     }
 
     /// @notice The `take` the walk finds best to sell first, held back a millionth and a
-    /// few wei, or zero if it finds none. It reports failure by reverting (`Unsizable`).
-    function size(Cycle calldata cycle) external view returns (uint256) {
+    /// few wei, and the profit in `take` it predicts at its unshaved size, fees paid; both
+    /// zero if it finds none. `short` is the walk's own flag: it stopped before its natural
+    /// end, for gas, at its step cap or at a boundary it could not read, so a zero then says
+    /// nothing. It reports failure by reverting (`Unsizable`).
+    function size(Cycle calldata cycle)
+        external
+        view
+        returns (uint256 amount, uint256 predicted, bool short)
+    {
         SizingWalk.Leg[] memory legs = _legs(cycle);
         SizingWalk.Walk memory walk;
         for (uint256 round; round <= SizingWalk.SIZING_STEPS; round++) {
             if (!SizingWalk._round(poolManager, legs, walk, 0, round)) break;
         }
-        if (walk.total == 0) return 0;
-        if (walk.predicted <= 0) return 0;
-        return SizingWalk._shaved(walk.total);
+        if (walk.total == 0) return (0, 0, walk.short);
+        if (walk.predicted <= 0) return (0, 0, walk.short);
+        return (SizingWalk._shaved(walk.total), uint256(walk.predicted), walk.short);
     }
 
     /// @notice What a Metric venue's reading says `amountIn` buys, `zeroForOne` in the order

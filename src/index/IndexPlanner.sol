@@ -10,7 +10,7 @@ import { SizingWalk } from "../arbitrage/lib/SizingWalk.sol";
 import { V4Read } from "../arbitrage/lib/V4Read.sol";
 import { IndexPool } from "./IndexPool.sol";
 import { IndexPoolFactory } from "./IndexPoolFactory.sol";
-import { Cycle } from "./IndexSizer.sol";
+import { Cycle, IndexSizer } from "./IndexSizer.sol";
 import { IndexMetric } from "./IndexMetric.sol";
 import { IndexBalancerState } from "./IndexBalancerState.sol";
 
@@ -44,6 +44,41 @@ contract IndexPlanner is IndexBalancerState {
         bytes32[] ids;
     }
 
+    /// Every candidate cycle of a pair and the one chosen so far. `read` is every route's
+    /// reading, `tokenA`'s routes being the first `countA`. `bestA` and `bestB` are each
+    /// token's best prices, for the widest gap. `listA` and `listB` hold one quote per route
+    /// of each token in the creator's order, or the unit's own price alone, built only when
+    /// some pair may clear the floor. `base` is the cycle laid out with `tokenA` taken,
+    /// before any venue. `listed` counts the candidates that cleared the floor, and `sized`
+    /// those this plan sized. `chosen` is the candidate predicting most, `value` its
+    /// prediction counted in `tokenA` at the index pool's price, `amount` its size and
+    /// `width` its gap; `cut` is the best of those whose sizing was cut short, by prediction
+    /// (`cutValue`, counted as `value` is) and then by gap (`cutWidth`).
+    struct Search {
+        Cycle base;
+        Quote bestA;
+        Quote bestB;
+        Quote[] listA;
+        Quote[] listB;
+        IndexSizer sizer;
+        uint256 floor;
+        uint256 minimumProfit;
+        uint256 rateBA;
+        uint256 rateAB;
+        uint256 listed;
+        uint256 sized;
+        bool short;
+        uint256 value;
+        uint256 amount;
+        uint256 width;
+        Cycle chosen;
+        uint256 cutValue;
+        uint256 cutWidth;
+        Cycle cut;
+        Readings read;
+        uint256 countA;
+    }
+
     /// @dev The arbitrage hook's square-root gap beyond which a venue is broken, not cheap.
     /// The edge is the cycle's square-root rate less one, so the cycle's price ratio is
     /// `(1 + edge)²`: at 4 that is 25x, a price gap of 24.
@@ -62,23 +97,39 @@ contract IndexPlanner is IndexBalancerState {
         IndexBalancerState(poolManager_, factory_, metric_)
     { }
 
-    /// @notice The cheaper side of the pair and everything a try needs, with the cycle's gap
-    /// as a price (WAD), the Metric pools in `skip` left out. Zero when there is no gap or
-    /// nothing to read.
-    function plan(address pool, address tokenA, address tokenB, address[] memory skip)
-        external
-        returns (Cycle memory cycle, uint256 found)
-    {
+    /// @notice The cycle the walk predicts pays most, at least the pool's `minimumProfit`,
+    /// with its gap as a price (WAD) and the walk's size for it (`first`), the Metric pools in
+    /// `skip` left out. With none, the widest-gapped candidate whose sizing was cut short,
+    /// with no size, for the fallback sizes. A candidate whose sizing was complete and
+    /// predicts too little is dead: if every candidate is dead or set aside, nothing is
+    /// planned. With no candidate at all, the widest gap, under the floor, as a reading.
+    /// `short` when gas ran out before every candidate was sized: then nothing is planned and
+    /// nothing set aside.
+    function plan(
+        address pool,
+        address tokenA,
+        address tokenB,
+        address[] memory skip,
+        IndexSizer sizer
+    ) external returns (Cycle memory cycle, uint256 found, uint256 first, bool short) {
         address unit = units[pool];
-        if (unit == address(0)) return (cycle, 0);
-        if (tokenA == tokenB) return (cycle, 0);
+        if (unit == address(0)) return (cycle, 0, 0, false);
+        if (tokenA == tokenB) return (cycle, 0, 0, false);
         cycle.pool = pool;
         cycle.unit = unit;
         cycle.take = tokenA;
         cycle.pay = tokenB;
-        if (!_state(cycle)) return (cycle, 0);
-        (Quote memory quoteA, Quote memory quoteB) = _quotes(pool, tokenA, tokenB, unit, skip);
-        found = _orient(cycle, quoteA, quoteB);
+        if (!_state(cycle)) return (cycle, 0, 0, false);
+        Search memory search = _quotes(cycle, skip);
+        search.sizer = sizer;
+        _choose(search);
+        if (search.short) return (cycle, 0, 0, true);
+        if (search.chosen.pool != address(0)) {
+            return (search.chosen, search.width, search.amount, false);
+        }
+        if (search.cut.pool != address(0)) return (search.cut, search.cutWidth, 0, false);
+        if (search.listed != 0) return (cycle, 0, 0, false);
+        return (cycle, _orient(cycle, search.bestA, search.bestB), 0, false);
     }
 
     /// @dev Turns a cycle laid out with `tokenA` taken out the way its gap runs, if either
@@ -92,22 +143,222 @@ contract IndexPlanner is IndexBalancerState {
             _root(cycle.balanceTake * cycle.weightPay, cycle.balancePay * cycle.weightTake);
         uint256 rateAB =
             _root(cycle.balancePay * cycle.weightTake, cycle.balanceTake * cycle.weightPay);
-        (uint256 gapA, uint256 edgeA) = _gap(rateBA, quoteA.bid, quoteB.ask);
-        (uint256 gapB, uint256 edgeB) = _gap(rateAB, quoteB.bid, quoteA.ask);
+        (uint256 gapA,) = _gap(rateBA, quoteA.bid, quoteB.ask);
+        (uint256 gapB,) = _gap(rateAB, quoteB.bid, quoteA.ask);
         if (gapA == 0) {
             if (gapB == 0) return 0;
         }
-        if (gapA > gapB) {
-            (cycle.edge, cycle.rate) = (edgeA, rateBA);
-            _venues(cycle, quoteA, quoteB);
-            return gapA;
+        if (gapA > gapB) return _lay(cycle, false, rateBA, quoteA, quoteB);
+        return _lay(cycle, true, rateAB, quoteB, quoteA);
+    }
+
+    /// @dev Lays out a cycle with `tokenA` taken, or `swapped` round, on the venues of
+    /// `taken` and `paid`, and returns its gap. `rate` is the pool's for that way round.
+    function _lay(
+        Cycle memory cycle,
+        bool swapped,
+        uint256 rate,
+        Quote memory taken,
+        Quote memory paid
+    ) internal pure returns (uint256 found) {
+        if (swapped) {
+            (cycle.take, cycle.pay) = (cycle.pay, cycle.take);
+            (cycle.balanceTake, cycle.balancePay) = (cycle.balancePay, cycle.balanceTake);
+            (cycle.weightTake, cycle.weightPay) = (cycle.weightPay, cycle.weightTake);
         }
-        (cycle.take, cycle.pay) = (cycle.pay, cycle.take);
-        (cycle.balanceTake, cycle.balancePay) = (cycle.balancePay, cycle.balanceTake);
-        (cycle.weightTake, cycle.weightPay) = (cycle.weightPay, cycle.weightTake);
-        (cycle.edge, cycle.rate) = (edgeB, rateAB);
-        _venues(cycle, quoteB, quoteA);
-        return gapB;
+        (found, cycle.edge) = _gap(rate, taken.bid, paid.ask);
+        cycle.rate = rate;
+        _venues(cycle, taken, paid);
+    }
+
+    /// @dev Sizes the candidates in the creator's order, by the sum of the two routes'
+    /// positions; at each sum `tokenA` taken before `tokenB`, then the selling route's
+    /// position lowest first. With a Metric venue locked the call is a drain, and nothing
+    /// is sized.
+    function _choose(Search memory search) internal view {
+        if (metricLocked) return;
+        Cycle memory base = search.base;
+        search.rateBA =
+            _root(base.balanceTake * base.weightPay, base.balancePay * base.weightTake);
+        search.rateAB =
+            _root(base.balancePay * base.weightTake, base.balanceTake * base.weightPay);
+        // In line both ways at the best prices, every pair is: nothing more is read. The
+        // floor is read only past that.
+        if (_under(search.rateBA, search.bestA.bid, search.bestB.ask, 1)) {
+            if (_under(search.rateAB, search.bestB.bid, search.bestA.ask, 1)) return;
+        }
+        _limits(search);
+        if (_under(search.rateBA, search.bestA.bid, search.bestB.ask, search.floor)) {
+            if (_under(search.rateAB, search.bestB.bid, search.bestA.ask, search.floor)) {
+                return;
+            }
+        }
+        (Readings memory read, uint256 countA) = (search.read, search.countA);
+        search.listA = _list(base.take, base.unit, read, 0, countA, search.bestA);
+        search.listB =
+            _list(base.pay, base.unit, read, countA, read.routes.length, search.bestB);
+        if (search.listA.length == 0) return;
+        if (search.listB.length == 0) return;
+        uint256 sums = search.listA.length + search.listB.length - 1;
+        for (uint256 sum; sum < sums; sum++) {
+            for (uint256 sell; sell <= sum; sell++) {
+                _candidate(search, false, sell, sum - sell);
+            }
+            for (uint256 sell; sell <= sum; sell++) {
+                _candidate(search, true, sell, sum - sell);
+            }
+        }
+    }
+
+    /// @dev Sizes one candidate if its gap clears the floor and escapes its benches. Gas too
+    /// short to size it stops the search: a comparison cut short never picks a venue.
+    function _candidate(Search memory search, bool swapped, uint256 sell, uint256 buy)
+        internal
+        view
+    {
+        if (search.short) return;
+        Quote[] memory taken = swapped ? search.listB : search.listA;
+        Quote[] memory paid = swapped ? search.listA : search.listB;
+        if (sell >= taken.length) return;
+        if (buy >= paid.length) return;
+        uint256 rate = swapped ? search.rateAB : search.rateBA;
+        (uint256 width,) = _gap(rate, taken[sell].bid, paid[buy].ask);
+        if (width == 0) return;
+        if (width < search.floor) return;
+        search.listed++;
+        if (_benched(search.base, swapped, width, taken[sell].bidRoute, paid[buy].askRoute)) {
+            return;
+        }
+        // A pair of venues cannot show a gap both ways round, so a plan has at most nine
+        // candidates and this never leaves one out.
+        if (search.sized == MAX_SIZED) return;
+        if (gasleft() < SIZING_GAS + SIZING_RESERVE) {
+            search.short = true;
+            return;
+        }
+        search.sized++;
+        Cycle memory cycle = _copy(search.base);
+        _lay(cycle, swapped, rate, taken[sell], paid[buy]);
+        _size(search, cycle, width, swapped);
+    }
+
+    /// @dev Whether the candidate is set aside, by its own bench or by its pair's, and its
+    /// gap does not escape it, as `_worthTrying` reads a bench. Read before the candidate is
+    /// laid out, so that a set-aside candidate costs little.
+    function _benched(
+        Cycle memory base,
+        bool swapped,
+        uint256 width,
+        uint256 sellRoute,
+        uint256 buyRoute
+    ) internal view returns (bool) {
+        (address pay, address take) = swapped ? (base.take, base.pay) : (base.pay, base.take);
+        bytes32 own = _candidateKey(base.pool, pay, take, sellRoute, buyRoute);
+        if (_keeps(benches[own], width)) return true;
+        return _keeps(benches[keccak256(abi.encode(base.pool, pay, take))], width);
+    }
+
+    function _keeps(Bench memory bench, uint256 width) internal view returns (bool) {
+        if (block.timestamp >= bench.until) return false;
+        return width / BENCH_ESCAPE < bench.gap;
+    }
+
+    /// @dev One sizing. A prediction worth at least `minimumProfit` is kept if it is the
+    /// most so far. Otherwise a sizing that failed or was cut short leaves the candidate to
+    /// the fallback sizes (`_keepCut`); a complete one leaves it dead.
+    function _size(Search memory search, Cycle memory cycle, uint256 width, bool swapped)
+        internal
+        view
+    {
+        uint256 amount;
+        uint256 predicted;
+        bool cut = true;
+        try search.sizer.size{ gas: SIZING_GAS }(cycle) returns (
+            uint256 found, uint256 more, bool short
+        ) {
+            (amount, predicted, cut) = (found, more, short);
+        } catch { }
+        // `tokenB`'s profit counted in `tokenA` at the index pool's own price, never a venue's.
+        uint256 value = predicted;
+        if (swapped) {
+            value = FixedPointMathLib.fullMulDiv(
+                FixedPointMathLib.fullMulDiv(predicted, search.rateBA, Q96), search.rateBA, Q96
+            );
+        }
+        if (!_enough(cycle, predicted, search.minimumProfit)) {
+            if (cut) _keepCut(search, cycle, width, value);
+            return;
+        }
+        if (search.chosen.pool != address(0)) {
+            if (value <= search.value) return;
+        }
+        (search.value, search.amount) = (value, amount);
+        (search.width, search.chosen) = (width, cycle);
+    }
+
+    /// @dev Keeps a candidate whose sizing was cut short if it predicts more than the one kept,
+    /// or as much with a wider gap: a wide quoted gap alone never outranks a prediction.
+    function _keepCut(Search memory search, Cycle memory cycle, uint256 width, uint256 value)
+        internal
+        pure
+    {
+        if (search.cut.pool != address(0)) {
+            if (value < search.cutValue) return;
+            if (value == search.cutValue) {
+                if (width <= search.cutWidth) return;
+            }
+        }
+        (search.cutValue, search.cutWidth, search.cut) = (value, width, cycle);
+    }
+
+    /// @dev Whether a prediction is above zero and worth at least `minimumProfit`, counted in
+    /// units as the balancer's `_cycle` counts a profit.
+    function _enough(Cycle memory cycle, uint256 predicted, uint256 minimumProfit)
+        internal
+        pure
+        returns (bool)
+    {
+        if (predicted == 0) return false;
+        uint256 worth = FixedPointMathLib.fullMulDiv(
+            FixedPointMathLib.fullMulDiv(predicted, cycle.worth, Q96), cycle.worth, Q96
+        );
+        return worth >= minimumProfit;
+    }
+
+    /// @dev Whether no pair of venues one way round can have a gap of `floor`: the best
+    /// prices that way give a narrower one. A gap of zero because the best prices are broken
+    /// (past `MAX_CYCLE_RATE` or `MAX_EDGE`) says nothing of the other pairs, so it is not.
+    function _under(uint256 rate, uint256 bid, uint256 ask, uint256 floor)
+        internal
+        pure
+        returns (bool)
+    {
+        (uint256 width,) = _gap(rate, bid, ask);
+        if (width != 0) return width < floor;
+        if (rate == 0) return true;
+        if (bid == 0) return true;
+        if (ask == 0) return true;
+        uint256 half = FixedPointMathLib.fullMulDiv(rate, bid, Q96);
+        if (half > MAX_CYCLE_RATE) return false;
+        return FixedPointMathLib.fullMulDiv(half, ask, Q96) <= Q96;
+    }
+
+    /// @dev A new cycle with the pair's state and no venue.
+    function _copy(Cycle memory base) internal pure returns (Cycle memory cycle) {
+        (cycle.pool, cycle.unit) = (base.pool, base.unit);
+        (cycle.take, cycle.pay) = (base.take, base.pay);
+        (cycle.balanceTake, cycle.balancePay) = (base.balanceTake, base.balancePay);
+        (cycle.weightTake, cycle.weightPay) = (base.weightTake, base.weightPay);
+    }
+
+    /// @dev The balancer's floor, twice the pool's fee or the creator's `minimumGap` if more,
+    /// and the creator's `minimumProfit`.
+    function _limits(Search memory search) internal view {
+        address pool = search.base.pool;
+        Limits memory limits = limitSet[pool];
+        uint256 floor = IndexPool(pool).swapFee() * FEE_FLOOR / WAD;
+        if (limits.minimumGap > floor) floor = limits.minimumGap;
+        (search.floor, search.minimumProfit) = (floor, limits.minimumProfit);
     }
 
     function _venues(Cycle memory cycle, Quote memory taken, Quote memory paid) internal pure {
@@ -127,6 +378,7 @@ contract IndexPlanner is IndexBalancerState {
         }
         cycle.worth = taken.worth;
         cycle.askRate = paid.ask;
+        (cycle.sellRoute, cycle.buyRoute) = (sell, buy);
     }
 
     /// @dev The two tokens' balances and weights, `take` as laid out being `tokenA`. A
@@ -158,13 +410,12 @@ contract IndexPlanner is IndexBalancerState {
 
     /// @dev Both tokens' venues: every v4 venue's price and liquidity in one call to the pool
     /// manager, and each Metric venue by its own call.
-    function _quotes(
-        address pool,
-        address tokenA,
-        address tokenB,
-        address unit,
-        address[] memory skip
-    ) internal returns (Quote memory quoteA, Quote memory quoteB) {
+    function _quotes(Cycle memory base, address[] memory skip)
+        internal
+        returns (Search memory search)
+    {
+        (address pool, address unit) = (base.pool, base.unit);
+        (address tokenA, address tokenB) = (base.take, base.pay);
         uint256[] memory routesA = tokenA == unit ? new uint256[](0) : live[pool][tokenA];
         uint256[] memory routesB = tokenB == unit ? new uint256[](0) : live[pool][tokenB];
         uint256 countA = routesA.length;
@@ -177,8 +428,34 @@ contract IndexPlanner is IndexBalancerState {
             read.routes[index] = isA ? routesA[index] : routesB[index - countA];
         }
         _prices(read, unit, skip);
-        quoteA = _best(tokenA, unit, read, 0, countA);
-        quoteB = _best(tokenB, unit, read, countA, read.routes.length);
+        search.base = base;
+        search.bestA = _best(tokenA, unit, read, 0, countA);
+        search.bestB = _best(tokenB, unit, read, countA, read.routes.length);
+        (search.read, search.countA) = (read, countA);
+    }
+
+    /// @dev One quote per route from `start` to `end`, each its own venue both ways, or the
+    /// unit's own price alone. With one route or none to choose from, `best` is the list.
+    function _list(
+        address token,
+        address unit,
+        Readings memory read,
+        uint256 start,
+        uint256 end,
+        Quote memory best
+    ) internal pure returns (Quote[] memory list) {
+        // The unit's own price, or a token's one route, is its best quote already.
+        bool one = end - start == 1;
+        if (token == unit) one = true;
+        if (one) {
+            list = new Quote[](1);
+            list[0] = best;
+            return list;
+        }
+        list = new Quote[](end - start);
+        for (uint256 index = start; index < end; index++) {
+            _consider(list[index - start], read, index, token < unit);
+        }
     }
 
     /// @dev Every route's price as a v4 state word, each Metric route's whole reading, and

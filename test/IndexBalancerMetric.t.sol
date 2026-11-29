@@ -130,8 +130,7 @@ contract IndexBalancerMetricTest is BalancerWorld {
             vm.recordLogs();
             _swap(pool, unit, token, 1e18, true);
             uint256 swaps = _assertInvariants(pool);
-            (uint64 until,) =
-                settings.benched(keccak256(abi.encode(address(pool), unit, token)));
+            (uint64 until,) = balancer.benchedPair(address(pool), unit, token);
             if (run < 2) {
                 assertGe(swaps, 1, "closed through the next venue");
                 assertEq(until, 0, "nothing set aside");
@@ -213,7 +212,7 @@ contract IndexBalancerMetricTest is BalancerWorld {
             uint256 snapshot = vm.snapshotState();
             MockBinPool venue = run == 0 ? _metricOnly(1.25e18) : _besideV4();
             (Cycle memory cycle,) = balancer.plan(address(pool), token, unit);
-            uint256 walked = balancer.sizer().size(cycle);
+            (uint256 walked,,) = balancer.sizer().size(cycle);
             // Enough that a part-filled try would still look profitable.
             venue.setMaxFill(walked * 9 / 10);
             vm.recordLogs();

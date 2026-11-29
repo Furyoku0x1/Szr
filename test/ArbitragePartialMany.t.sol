@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { Vm } from "forge-std/Vm.sol";
 import { MultiWorld } from "./ArbitrageMultiToken.t.sol";
+import { ArbitrageHook } from "../src/ArbitrageHook.sol";
 import { ArbitrageLogic } from "../src/arbitrage/ArbitrageLogic.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
@@ -37,11 +38,33 @@ contract ArbitragePartialManyTest is MultiWorld {
         vm.recordLogs();
     }
 
+    /// Every account a swap touches goes cold, so a run's gas does not depend on earlier runs.
+    function _coolAll() internal {
+        ArbitrageHook entry = ArbitrageHook(payable(address(hook)));
+        address[13] memory touched = [
+            address(manager),
+            address(hook),
+            entry.searchModule(),
+            entry.manyModule(),
+            entry.cycleModule(),
+            entry.sizerModule(),
+            entry.adminModule(),
+            address(core),
+            address(locker),
+            address(swapper),
+            address(szr),
+            address(backing),
+            address(usd)
+        ];
+        for (uint256 index; index < touched.length; index++) {
+            vm.cool(touched[index]);
+        }
+    }
+
     function _row(uint256 gas) internal returns (bool ok, bytes memory reason, uint256 before) {
         uint256 snapshot = vm.snapshotState();
         vm.getRecordedLogs();
-        vm.cool(address(manager));
-        vm.cool(address(hook));
+        _coolAll();
         (ok, reason) = _tradeWithGas(stable, address(coin), gas);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 fills;
@@ -109,5 +132,66 @@ contract ArbitragePartialManyTest is MultiWorld {
             else assertFalse(passed, "a swap failed that a lower one passed");
         }
         assertTrue(passed, "the sweep reached a passing swap");
+    }
+
+    /// The same two books with no dust, so that cycles are full. A full cycle no longer ends
+    /// the rule before a swap: three cycles in all, across both books, do. The lowest gas that
+    /// settles runs exactly three, where full gas runs more, and less gas reverts for gas.
+    function testBooksShareTheRuleAcrossThreeFullCycles() public {
+        vm.prank(team);
+        hook.setLimits(id, address(backing), 0, 1e15, 1.0001e18);
+        _trade(first, address(coin), 100_000e18);
+        _limits(address(backing), 1e15);
+        vm.recordLogs();
+        (bool ok,, uint256 ample) = _row(30_000_000);
+        assertTrue(ok, "ample gas settles");
+        assertGt(ample, 3, "full gas runs more than three cycles");
+        uint256 lowest = _lowest(1_000_000, 7_500_000);
+        (bool short, bytes memory reason,) = _row(lowest - 100_000);
+        assertFalse(short, "gas for fewer than three cycles fails");
+        assertTrue(_has(reason, ArbitrageLogic.InsufficientGas.selector), "for gas");
+        uint256 before;
+        (ok,, before) = _row(lowest);
+        assertTrue(ok, "the lowest gas settles");
+        assertEq(before, 3, "after exactly three full cycles");
+        (ok,, before) = _row(hook.gasForSwap(id));
+        assertTrue(ok, "gasForSwap settles");
+        assertGe(before, 3, "after at least three");
+        // The reserve covers them: three cycles fit well inside it, and nothing between the
+        // lowest gas and `gasForSwap` fails.
+        uint256 reserve = hook.gasForSwap(id);
+        assertLt(lowest, reserve, "three full cycles need less than gasForSwap");
+        for (uint256 gas = lowest; gas <= reserve; gas += 250_000) {
+            (ok,,) = _row(gas);
+            assertTrue(ok, "more gas never fails");
+        }
+    }
+
+    /// From the lowest passing gas to `gasForSwap`, nothing fails above a level that passed:
+    /// the floor a follow sets after an empty round is never lower than the first search's
+    /// (Y16). Cycles are full without dust and cost close to their budget with it.
+    function _sweepFloor() internal {
+        uint256 reserve = hook.gasForSwap(id);
+        uint256 lowest = _lowest(1_000_000, reserve);
+        uint256 step = (reserve - lowest) / 90;
+        if (step < 8_000) step = 8_000;
+        for (uint256 gas = lowest; gas <= reserve; gas += step) {
+            (bool ok,,) = _row(gas);
+            assertTrue(ok, "more gas never fails");
+        }
+    }
+
+    function testMoreGasNeverFailsAcrossBooksWithFullCycles() public {
+        vm.prank(team);
+        hook.setLimits(id, address(backing), 0, 1e15, 1.0001e18);
+        _trade(first, address(coin), 100_000e18);
+        _limits(address(backing), 1e15);
+        vm.recordLogs();
+        _sweepFloor();
+    }
+
+    function testMoreGasNeverFailsAcrossBooksWithCostlyCycles() public {
+        _stage(100_000e18);
+        _sweepFloor();
     }
 }

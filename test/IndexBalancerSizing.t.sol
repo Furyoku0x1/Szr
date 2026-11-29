@@ -55,7 +55,7 @@ contract IndexBalancerSizingTest is BalancerWorld {
     {
         (Cycle memory cycle, uint256 width) = balancer.plan(address(pool), tokenA, tokenB);
         assertGt(width, 0, "a gap");
-        walked = balancer.sizer().size(cycle);
+        (walked,,) = balancer.sizer().size(cycle);
         (best, bestProfit) = _reference(pool, cycle, balancer.mostTaken(cycle));
         walkedProfit = _cycleProfit(pool, cycle, walked);
         console.log("walk size", walked);

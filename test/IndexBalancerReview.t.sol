@@ -291,7 +291,7 @@ contract IndexBalancerReviewTest is BalancerWorld {
         console.log("whole, stood", whole, stood);
         assertLt(stood, whole, "the whole gap lost; a smaller size stood");
         vm.recordLogs();
-        (uint64 until,) = settings.benched(keccak256(abi.encode(address(pool), other, coin)));
+        (uint64 until,) = balancer.benchedPair(address(pool), other, coin);
         assertEq(until, 0, "nothing set aside");
     }
 }

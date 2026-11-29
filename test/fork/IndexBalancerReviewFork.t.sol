@@ -159,12 +159,15 @@ contract IndexBalancerReviewForkTest is IndexBalancerForkBase {
             vm.revertToState(snapshot);
             snapshot = vm.snapshotState();
             _dust(provider, tick, counts[run]);
-            minimumProfit = 1e30;
             pool = _nvdaPool20();
+            // Every try runs the whole cycle and fails at its last step, the donation.
+            vm.mockCallRevert(
+                address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+            );
             before = gasleft();
             balancer.balance(address(pool), NVDA, USDG);
             console.log(counts[run], one, before - gasleft());
-            minimumProfit = 0;
+            vm.clearMockedCalls();
             vm.revertToState(snapshot);
         }
     }

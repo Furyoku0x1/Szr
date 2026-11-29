@@ -247,19 +247,20 @@ contract ArbitragePartialTest is PartialWorld {
         assertGt(settled, 3, "and the rest settle");
     }
 
-    /// The same world with no dust: the first cycle is full, so nothing changes. It fails below
-    /// 4.4M and settles with the same result from there up, as before the change.
-    function testWithoutDustNothingChanges() public {
+    /// The same world with no dust: the first cycle is full, but before a swap it no longer ends
+    /// the rule, so the swap needs gas for three cycles of any kind. Below that it fails; from
+    /// the lowest gas that settles up, every row gives the swapper what ample gas does.
+    function testWithoutDustAFullCycleNoLongerEndsTheRule() public {
         _stage(0, 8_000_000, 400_000);
         Outcome memory ample = _swap(30_000_000);
         assertTrue(ample.ok, "ample gas settles");
         assertTrue(_failedBefore(_swap(4_300_000)), "short of the floor still fails");
-        uint256[] memory rows = new uint256[](5);
-        rows[0] = 4_400_000;
-        rows[1] = 4_700_000;
-        rows[2] = 5_500_000;
-        rows[3] = hook.gasForSwap(1);
-        rows[4] = hook.gasForSwap(1) + 400_000;
+        uint256 lowest = _lowest(4_300_000, hook.gasForSwap(1));
+        // Gas for one full cycle (4.4M, where it used to settle) is no longer enough.
+        assertGt(lowest, 4_500_000, "one cycle's gas no longer settles");
+        assertTrue(_failedBefore(_swap(lowest - 100_000)), "less than that fails for gas");
+        uint256[4] memory rows =
+            [lowest, lowest + 100_000, hook.gasForSwap(1), hook.gasForSwap(1) + 400_000];
         for (uint256 i; i < rows.length; i++) {
             Outcome memory out = _swap(rows[i]);
             assertTrue(out.ok, "settles");
@@ -286,11 +287,11 @@ contract ArbitragePartialTest is PartialWorld {
         }
     }
 
-    /// After a partial cycle that leaves nothing more to try, the rule ends before the search
-    /// reads a new book, so a swap that cannot afford that read still settles. Without the
-    /// empty round ending the rule it needs about 50,000 more gas. The lowest gas that
-    /// settles is found, and the swap there and above it ends after two cycles.
-    function testEmptyRoundEndsTheRule() public {
+    /// After two partial cycles the round finds nothing more to try. That empty round counts as
+    /// the third covered unit, so a swap that cannot afford the next read still settles, with
+    /// the rule over and no cycle after it. The lowest gas that settles is found, and the
+    /// swap there and above it ends after two cycles.
+    function testEmptyRoundCountsAsACoveredUnit() public {
         _stage(150, 8_000_000, 400_000);
         uint256 lowest = _lowest(5_000_000, 6_500_000);
         assertTrue(_failedBefore(_swap(lowest - 100_000)), "less gas fails for gas");
@@ -395,5 +396,24 @@ contract ArbitragePartialTest is PartialWorld {
         out = _swap(hook.gasForSwap(1));
         assertTrue(out.ok, "settles with the allowance far above");
         assertEq(out.arbBefore, 2, "after two costly cycles");
+    }
+
+    /// Three successful cycles over dust at every tick, each one a walk that stops short and
+    /// then a whole-gap try, which is as much of the plan's budget as a working cycle uses. The
+    /// allowance is far above `minimumGasLimit`, so a swap that brings exactly `gasForSwap`
+    /// is not capped and would fail if the reserve were short. The lowest gas that settles runs
+    /// exactly three cycles and is below `gasForSwap`, and nothing from there up fails.
+    function testReserveCoversThreeCyclesAtTheirBudget() public {
+        _stage(150, 30_000_000, 1_600_000);
+        uint256 reserve = hook.gasForSwap(1);
+        uint256 lowest = _lowest(5_000_000, reserve);
+        emit log_named_uint("lowest passing gas", lowest);
+        emit log_named_uint("gasForSwap", reserve);
+        assertEq(_swap(lowest).arbBefore, 3, "three cycles at the lowest gas");
+        assertLt(lowest, reserve, "three cycles need less than gasForSwap");
+        for (uint256 gas = lowest; gas <= reserve; gas += 100_000) {
+            assertTrue(_swap(gas).ok, "more gas never fails");
+        }
+        assertTrue(_swap(reserve).ok, "gasForSwap settles");
     }
 }

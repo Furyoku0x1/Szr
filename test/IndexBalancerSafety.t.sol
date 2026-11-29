@@ -56,8 +56,7 @@ contract IndexBalancerSafetyTest is BalancerWorld {
         vm.recordLogs();
         _swap(thin, list[1], list[0], 1e18, true);
         assertEq(_assertInvariants(thin), 0, "every try ran out");
-        (uint64 until,) =
-            settings.benched(keccak256(abi.encode(address(thin), list[1], list[0])));
+        (uint64 until,) = balancer.benchedPair(address(thin), list[1], list[0]);
         assertEq(until, 0, "nothing set aside");
         assertGt(balancer.balance(address(thin), list[0], list[1]), 0, "more gas works");
     }
@@ -188,8 +187,7 @@ contract IndexBalancerSafetyTest is BalancerWorld {
         vm.recordLogs();
         _swap(pool, unit, token, 1e18, true);
         assertEq(_assertInvariants(pool), 0, "every try failed");
-        bytes32 pair = keccak256(abi.encode(address(pool), unit, token));
-        (uint64 until, uint192 failed) = settings.benched(pair);
+        (uint64 until, uint192 failed) = balancer.benchedPair(address(pool), unit, token);
         assertEq(until, block.timestamp + 3 minutes, "set aside");
         IndexToken(token).setFee(0);
         uint256 snapshot = vm.snapshotState();
@@ -261,10 +259,15 @@ contract IndexBalancerSafetyTest is BalancerWorld {
         _assertClean(pool);
     }
 
-    /// Five tries that each run the whole cycle and fail only at the profit check.
+    /// Five tries that each run the whole cycle and fail only at its last step, the
+    /// donation. The walk predicts a profit, so the candidate is tried at every size; a
+    /// minimum profit no cycle reaches would leave it dead, and nothing would be tried.
     function testGasOfFiveFailedTries() public {
-        _gapped(1.05e18, DEEP, 1e30);
-        assertEq(_measure("five tries failing the profit check"), 0, "five tries");
+        _gapped(1.05e18, DEEP, 0);
+        vm.mockCallRevert(
+            address(pool), abi.encodeWithSelector(IndexPool.donate.selector), "no"
+        );
+        assertEq(_measure("five tries failing at the donation"), 0, "five tries");
         _assertClean(pool);
     }
 

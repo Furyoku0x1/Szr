@@ -235,7 +235,9 @@ contract ArbitrageHookTest is ArbitrageWorld {
 
     uint256 internal constant SHORT_GAS = 300_000;
 
-    uint256 internal constant PARTIAL_GAS = 4_700_000;
+    // Gas for three cycles, fewer than the full run makes: before a swap every cycle counts
+    // toward the rule, so one cycle's worth (4.7M, as it used to be) now fails.
+    uint256 internal constant PARTIAL_GAS = 5_300_000;
 
     /// The pool manager wraps a hook's error, so look for its selector inside the data.
     function _shortGasError() internal returns (bool found) {

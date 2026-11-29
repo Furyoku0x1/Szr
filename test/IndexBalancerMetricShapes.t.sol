@@ -39,7 +39,7 @@ contract IndexBalancerMetricShapesTest is BalancerWorld {
         (cycle, width) = balancer.plan(address(pool), tokenA, tokenB);
         assertGt(width, 0, "a gap");
         assertEq(cycle.take, take, "the cheap token");
-        uint256 walked = balancer.sizer().size(cycle);
+        (uint256 walked,,) = balancer.sizer().size(cycle);
         (uint256 best, uint256 most) = _reference(pool, cycle, balancer.mostTaken(cycle));
         uint256 got = _cycleProfit(pool, cycle, walked);
         console.log("walk size, best size", walked, best);
@@ -93,7 +93,7 @@ contract IndexBalancerMetricShapesTest is BalancerWorld {
                 _metricVenue(coin, unit, cheap ? 1.05e18 : 0.95e18, RESERVE, run < 2);
             _attachRoutes(pool, unit, coin, _metricRoutes(address(venue)), 1e15, 0);
             (Cycle memory cycle,) = balancer.plan(address(pool), coin, unit);
-            uint256 walked = balancer.sizer().size(cycle);
+            (uint256 walked,,) = balancer.sizer().size(cycle);
             (uint256 best, uint256 most) = _reference(pool, cycle, balancer.mostTaken(cycle));
             uint256 got = _cycleProfit(pool, cycle, walked);
             console.log("6 decimals: walk size, best size", walked, best);

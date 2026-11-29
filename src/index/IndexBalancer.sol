@@ -38,20 +38,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
 
     uint256 public constant TRIES = 5; // the walk's size, the whole gap, 1/2, 1/4, 1/8
     uint256 public constant BENCH_TIME = 3 minutes;
-    uint256 public constant BENCH_ESCAPE = 2; // a gap this many times the failed one is tried
     uint256 public constant MAX_SHARE = IndexCycle.MAX_SHARE; // of a balance, in one cycle
 
-    /// @dev The arbitrage hook's figures: the walk's gas, and the least a try is started with.
-    uint256 internal constant SIZING_GAS = 240_000;
-    uint256 internal constant ATTEMPT_GAS = 150_000;
-    /// The least gap acted on, as a multiple of the pool's swap fee (WAD).
-    uint256 public constant FEE_FLOOR = 2e18;
     /// @dev Below this on entry nothing is tried, so a starved call returns instead of
-    /// running out. Kept back after the work for clearing the re-entry flag, and after the
-    /// tries for setting a pair aside.
+    /// running out. Kept back after the work for clearing the re-entry flag.
     uint256 internal constant ENTRY_GAS = 100_000;
     uint256 internal constant EXIT_GAS = 10_000;
-    uint256 internal constant END_GAS = 40_000;
     uint256 internal constant WAD = V4Read.WAD;
     uint256 internal constant Q96 = V4Read.Q96;
     /// @dev The most Metric venues one call drops: every one a pair can have.
@@ -207,10 +199,22 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         address sender,
         address[] memory skip
     ) internal returns (uint256 profit, bool drained, address failed) {
-        (Cycle memory cycle, uint256 width) = _plan(pool, tokenA, tokenB, skip);
-        // A Metric venue of the pair read as locked: this call comes from inside a swap on
-        // it, which would otherwise hide it. Treated as a drain: blocked before a swap (H-2).
-        if (metricLocked) return (0, true, address(0));
+        Cycle memory cycle;
+        uint256 width;
+        {
+            uint256 first;
+            bool short;
+            (cycle, width, first, short) = _plan(pool, tokenA, tokenB, skip);
+            // A Metric venue of the pair read as locked: this call comes from inside a swap
+            // on it, which would otherwise hide it. Treated as a drain: blocked before a swap
+            // (H-2).
+            if (metricLocked) return (0, true, address(0));
+            // Too little gas to size every candidate: a failure that may be for want of gas,
+            // so nothing is set aside, as when the tries run short.
+            if (short) return (0, false, address(0));
+            // The first try's size travels in `spend`, which each try then sets for itself.
+            cycle.spend = first;
+        }
         bytes32 pair = keccak256(abi.encode(pool, cycle.pay, cycle.take));
         if (!_worthTrying(cycle, width, pair)) {
             _asideRefused(pool, kind, skip);
@@ -238,7 +242,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         // hook's `arb`: otherwise a starved call could switch a pair off for swappers.
         if (!aside) return (0, drained, address(0));
         if (kind == KEEPER) return (0, false, address(0));
-        _setAside(cycle, pair, width);
+        _setAside(cycle, width);
     }
 
     /// @dev A pair whose Metric venue would not trade earlier this call, and whose token has
@@ -259,8 +263,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         emit SetAside(pool, address(0), address(0), refusedWidth);
     }
 
-    function _setAside(Cycle memory cycle, bytes32 pair, uint256 width) internal {
-        benches[pair] = Bench(uint64(block.timestamp + BENCH_TIME), uint192(width));
+    /// @dev Sets aside the cycle's candidate, its two venues, not the pair: a venue whose
+    /// cycles fail does not keep the pair from its other venues.
+    function _setAside(Cycle memory cycle, uint256 width) internal {
+        bytes32 key =
+            _candidateKey(cycle.pool, cycle.pay, cycle.take, cycle.sellRoute, cycle.buyRoute);
+        benches[key] = Bench(uint64(block.timestamp + BENCH_TIME), uint192(width));
         emit SetAside(cycle.pool, cycle.pay, cycle.take, width);
     }
 
@@ -359,7 +367,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     {
         if (!factory.isPool(pool)) return (0, false);
         Cycle memory cycle;
-        (cycle, size_) = _plan(pool, tokenA, tokenB, new address[](0));
+        (cycle, size_,,) = _plan(pool, tokenA, tokenB, new address[](0));
         aIsCheap = size_ != 0 && cycle.take == tokenA;
     }
 
@@ -446,17 +454,15 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (resync != address(0)) poolManager.sync(Currency.wrap(resync));
     }
 
-    /// @dev The walk's size, then the whole gap, a half, a quarter and an eighth, each a
-    /// call that is undone unless it pays, in the manner of the arbitrage hook's `_attempt`.
-    /// `aside` is false when the failure may have been for want of gas. A pool manager that
-    /// could not pay what it owed stops the tries, as no smaller size changes that; so does a
-    /// Metric pool that would not trade. Both are recorded in `lastDrained` and `lastRefused`.
+    /// @dev The walk's size, which the plan left in `spend`, then the whole gap, a half, a
+    /// quarter and an eighth, each a call that is undone unless it pays, in the manner of the
+    /// arbitrage hook's `_attempt`. `aside` is false when the failure may have been for want
+    /// of gas. A pool manager that could not pay what it owed stops the tries, as no smaller
+    /// size changes that; so does a Metric pool that would not trade. Both are recorded in
+    /// `lastDrained` and `lastRefused`.
     function _tries(Cycle memory cycle) internal returns (uint256, bool aside) {
         uint256 whole = _whole(cycle);
-        uint256 first;
-        try sizer.size{ gas: SIZING_GAS }(cycle) returns (uint256 found) {
-            first = found;
-        } catch { }
+        uint256 first = cycle.spend;
         uint256 total = gasleft() > END_GAS ? gasleft() - END_GAS : 0;
         uint256 budget = total;
         bool smallest;
@@ -480,12 +486,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             uint256 used = available - gasleft();
             budget = used < budget ? budget - used : 0;
             // A try that ran out of gas deep down leaves each frame above it a 64th, so it
-            // used most but not all of its share: from then on only the smallest is tried.
-            if (stipend != total / 2) continue;
-            if (used >= stipend - stipend / 16) {
-                smallest = true;
-                aside = false;
-            }
+            // used most but not all of its stipend. Any such try, the last on what is left of
+            // the budget included, may have failed for want of gas: nothing is set aside.
+            if (used < stipend - stipend / 16) continue;
+            aside = false;
+            // After one that had a full share, only the smallest is tried.
+            if (stipend == total / 2) smallest = true;
         }
         return (0, aside);
     }
@@ -744,21 +750,22 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     /// @dev The cheaper side of the pair and everything a try needs, with the cycle's gap
-    /// as a price (WAD), planned by `IndexPlanner` on this contract's storage. A failure in
-    /// it is passed on unchanged, as it would be were the planning done here.
+    /// as a price (WAD), the walk's size for it, and whether gas ran short of sizing every
+    /// candidate, planned by `IndexPlanner` on this contract's storage. A failure in it is
+    /// passed on unchanged, as it would be were the planning done here.
     function _plan(address pool, address tokenA, address tokenB, address[] memory skip)
         internal
-        returns (Cycle memory, uint256)
+        returns (Cycle memory, uint256, uint256, bool)
     {
         (bool ok, bytes memory data) = planner.delegatecall(
-            abi.encodeCall(IndexPlanner.plan, (pool, tokenA, tokenB, skip))
+            abi.encodeCall(IndexPlanner.plan, (pool, tokenA, tokenB, skip, sizer))
         );
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(data, 0x20), mload(data))
             }
         }
-        return abi.decode(data, (Cycle, uint256));
+        return abi.decode(data, (Cycle, uint256, uint256, bool));
     }
 
     /// @dev What of `take` closes the whole gap in the index pool alone, as the cycle's

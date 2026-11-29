@@ -66,7 +66,54 @@ contract BalancerHarness is IndexBalancer {
         external
         returns (Cycle memory cycle, uint256 found)
     {
+        (cycle, found,,) = _plan(pool, tokenA, tokenB, new address[](0));
+    }
+
+    /// The plan in full: also the walk's size for the cycle and whether gas ran short.
+    function planned(address pool, address tokenA, address tokenB)
+        external
+        returns (Cycle memory, uint256, uint256, bool)
+    {
         return _plan(pool, tokenA, tokenB, new address[](0));
+    }
+
+    /// The pair's bench that lasts longest, `take` taken and `pay` paid: its own, set when
+    /// its Metric venues all refused, or any of its candidates'.
+    function benchedPair(address pool, address pay, address take)
+        external
+        view
+        returns (uint64 until, uint192 gap_)
+    {
+        Bench memory bench = benches[keccak256(abi.encode(pool, pay, take))];
+        (until, gap_) = (bench.until, bench.gap);
+        uint256[] memory sells = _words(pool, take);
+        uint256[] memory buys = _words(pool, pay);
+        for (uint256 sell; sell < sells.length; sell++) {
+            for (uint256 buy; buy < buys.length; buy++) {
+                bench = benches[_candidateKey(pool, pay, take, sells[sell], buys[buy])];
+                if (bench.until > until) (until, gap_) = (bench.until, bench.gap);
+            }
+        }
+    }
+
+    /// One candidate's bench: `take` sold on its route `sell`, `pay` bought on its route
+    /// `buy`, by position in the live routes (zero for a token that is the unit).
+    function benchedCandidate(
+        address pool,
+        address pay,
+        address take,
+        uint256 sell,
+        uint256 buy
+    ) external view returns (uint64 until, uint192 gap_) {
+        uint256 sellRoute = _words(pool, take)[sell];
+        uint256 buyRoute = _words(pool, pay)[buy];
+        Bench memory bench = benches[_candidateKey(pool, pay, take, sellRoute, buyRoute)];
+        return (bench.until, bench.gap);
+    }
+
+    function _words(address pool, address token) internal view returns (uint256[] memory) {
+        if (token == units[pool]) return new uint256[](1);
+        return live[pool][token];
     }
 
     function whole(Cycle memory cycle) external pure returns (uint256) {

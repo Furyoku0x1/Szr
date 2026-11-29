@@ -49,6 +49,8 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         uint256 afterwards;
         uint256 failed;
         uint256 failedBefore;
+        /// Covered units of the search before the swap: cycles, failed cycles and follows.
+        uint256 units;
         /// The run made a multi-book search (`searchMany`); looked for only when asked.
         bool many;
     }
@@ -68,6 +70,9 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         /// The full-gas search before the swap used all `MAX_ROUNDS` rounds, so the swapper's
         /// gain partly measures the parity of the cycle count (accepted class E7).
         bool e7;
+        /// The full-gas search before the swap used more than three covered units and the
+        /// lowest-gas one exactly three (accepted class E8).
+        bool e8;
         uint256 low;
         uint256 passes;
         uint256 p1a;
@@ -148,17 +153,25 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     function _firstCycle(Vm.Log[] memory logs, Outcome memory out) internal view {
         bytes32 swapper32 = bytes32(uint256(uint160(address(swapper))));
         bool filled;
+        // A follow emits nothing: a new centre in the events is one. A follow that ends the
+        // search, with no cycle after it, is not counted: the search may have stopped for gas.
+        bytes32 centre;
         for (uint256 index; index < logs.length; index++) {
             Vm.Log memory entry = logs[index];
             if (entry.emitter == address(manager)) {
                 if (entry.topics[0] == IPoolManager.Swap.selector) {
-                    if (entry.topics[2] == swapper32) filled = true;
+                    if (entry.topics[2] == swapper32) {
+                        filled = true;
+                    }
                 }
             }
             if (entry.emitter != address(hook)) continue;
             if (entry.topics[0] == ArbitrageLogic.CycleFailed.selector) {
                 out.failed++;
-                if (!filled) out.failedBefore++;
+                if (!filled) {
+                    out.failedBefore++;
+                    out.units++;
+                }
             }
             if (entry.topics[0] != ArbitrageLogic.Arbitraged.selector) continue;
             if (filled) {
@@ -166,6 +179,11 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
                 continue;
             }
             out.before++;
+            out.units++;
+            if (entry.topics[1] != centre) {
+                if (centre != bytes32(0)) out.units++;
+                centre = entry.topics[1];
+            }
             if (out.first) continue;
             out.first = true;
             out.venue = entry.topics[2];
@@ -248,6 +266,7 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         report.low = _lowest(swap);
         Outcome memory low = _run(swap, report.low);
         vm.revertToState(world);
+        report.e8 = full.units > 3 && low.units == 3;
         report.passes = 1;
         _p1a(full, low, report);
         _p1b(swap, full, low, minimum, report);

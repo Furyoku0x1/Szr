@@ -15,7 +15,7 @@ import { Currency } from "v4-core/types/Currency.sol";
 import { V4Read } from "../src/arbitrage/lib/V4Read.sol";
 
 /// @dev A token whose balance read fails for one caller: cheaply (mode 1) or by using all
-/// the gas it is given (mode 2).
+/// the gas it is given (mode 2), or answers with no data at all (mode 3).
 contract ReadFailAsset is TestAsset {
     address internal reader;
     uint8 internal mode;
@@ -31,6 +31,11 @@ contract ReadFailAsset is TestAsset {
             if (mode == 2) {
                 assembly {
                     invalid()
+                }
+            }
+            if (mode == 3) {
+                assembly {
+                    return(0, 0)
                 }
             }
         }
@@ -122,6 +127,19 @@ contract ArbitrageReadFailTest is ReviewWorld {
     /// on. Without the change it reverted `InsufficientGas`.
     function testCheapFailingReadUndoesTheSearchOnly() public {
         ink.arm(address(hook), 1);
+        vm.recordLogs();
+        (bool ok,) = _swapWithGas(inkPool, address(coin), 50_000e18, _ample());
+        (bool seen, bytes4 reason, uint256 paid) = _undone();
+        assertTrue(ok, "swap passes");
+        assertTrue(seen, "search undone");
+        assertEq(reason, V4Read.Unsettled.selector, "named Unsettled");
+        assertEq(paid, 0, "nothing paid");
+    }
+
+    /// A read that answers with no data is a read that failed, on purpose: the same named
+    /// `Unsettled`, not a decode error that reads as too little gas (V24).
+    function testEmptyBalanceAnswerUndoesTheSearchAsUnsettled() public {
+        ink.arm(address(hook), 3);
         vm.recordLogs();
         (bool ok,) = _swapWithGas(inkPool, address(coin), 50_000e18, _ample());
         (bool seen, bytes4 reason, uint256 paid) = _undone();

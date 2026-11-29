@@ -139,7 +139,7 @@ contract IndexBalancerForkTest is IndexBalancerForkBase {
         }
         pool.swap(USDG, NVDA, 10e6, true, 0, attacker, FAR);
         vm.clearMockedCalls();
-        (uint64 until,) = settings.benched(keccak256(abi.encode(address(pool), USDG, NVDA)));
+        (uint64 until,) = balancer.benchedPair(address(pool), USDG, NVDA);
         assertEq(until != 0, aside, "set aside only when the tries failed");
         vm.warp(block.timestamp + 60);
         uint256 cash = IERC20(USDG).balanceOf(attacker);
