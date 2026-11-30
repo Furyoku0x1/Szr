@@ -10,6 +10,8 @@ import { IndexPositions } from "../src/index/IndexPositions.sol";
 import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 
 contract DeployIndexLiquidityExtensionScriptTest is MarketsWorld {
+    address internal constant METRIC_FACTORY = 0x2a53833cc95548cf52c7b159110e22D3a9018f32;
+
     function test_deploysPositionsAndTheExtension() public {
         MockMetricFactory metric = new MockMetricFactory();
         IndexPoolFactory indexFactory = _indexFactory();
@@ -17,17 +19,26 @@ contract DeployIndexLiquidityExtensionScriptTest is MarketsWorld {
         DeployIndexPositions script =
             DeployIndexPositions(deployCode("DeployIndexPositions.s.sol:DeployIndexPositions"));
         (IndexPositions positions, IndexLiquidityExtension extension) = script.run(
-            DeployIndexPositions.Config(
-                locker, address(hook), IMetricFactory(address(metric)), indexFactory
-            )
+            DeployIndexPositions.Config(locker, IMetricFactory(address(metric)), indexFactory)
         );
         assertEq(address(positions.poolManager()), address(manager));
         assertEq(positions.indexFactory(), address(indexFactory));
         assertEq(address(extension.liquidity()), address(locker));
-        assertEq(extension.hook(), address(hook));
         assertEq(address(extension.factory()), address(metric));
         assertEq(address(extension.positions()), address(positions));
         assertEq(address(extension.indexFactory()), address(indexFactory));
+    }
+
+    function test_runsFromTheEnvironmentWithNoArbitrageHook() public {
+        IndexPoolFactory indexFactory = _indexFactory();
+        vm.setEnv("LIQUIDITY", vm.toString(address(locker)));
+        // The default Metric factory address, given code, so no other variable is written.
+        vm.etch(METRIC_FACTORY, address(new MockMetricFactory()).code);
+        vm.setEnv("INDEX_FACTORY", vm.toString(address(indexFactory)));
+        DeployIndexPositions script =
+            DeployIndexPositions(deployCode("DeployIndexPositions.s.sol:DeployIndexPositions"));
+        (, IndexLiquidityExtension extension) = script.run();
+        assertEq(address(extension.liquidity()), address(locker));
     }
 
     function test_revertsWithoutCodeAtAnAddress() public {
@@ -36,9 +47,7 @@ contract DeployIndexLiquidityExtensionScriptTest is MarketsWorld {
         IMetricFactory metric = IMetricFactory(address(new MockMetricFactory()));
         vm.expectRevert(DeployIndexPositions.MissingIndexFactory.selector);
         script.run(
-            DeployIndexPositions.Config(
-                locker, address(hook), metric, IndexPoolFactory(address(0xdead))
-            )
+            DeployIndexPositions.Config(locker, metric, IndexPoolFactory(address(0xdead)))
         );
     }
 

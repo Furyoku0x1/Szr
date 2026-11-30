@@ -42,8 +42,8 @@ contract MetricLiquidityExtension is MetricSwapping, IMetricModifyLiquidityCallb
     event MetricAdded(address indexed pool, uint80 salt, uint256 paid0, uint256 paid1);
     event MetricRemoved(address indexed pool, uint80 salt, uint256 got0, uint256 got1);
 
-    constructor(Liquidity liquidity_, address hook_, IMetricFactory factory_)
-        MetricSwapping(liquidity_, hook_, factory_)
+    constructor(Liquidity liquidity_, IMetricFactory factory_)
+        MetricSwapping(liquidity_, factory_)
     { }
 
     /// @notice Adds bin shares. `max0` and `max1` bound what the pool takes.

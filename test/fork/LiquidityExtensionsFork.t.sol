@@ -22,15 +22,6 @@ import {
     IMetricSwapCallback
 } from "../../src/interfaces/metric/IMetricPool.sol";
 
-/// @dev Answers the one question the extension asks of its hook at construction.
-contract HookStub {
-    address public liquidity;
-
-    constructor(address liquidity_) {
-        liquidity = liquidity_;
-    }
-}
-
 /// @dev Another account that sells WETH into the pool, paying in the swap callback.
 contract Trader is IMetricSwapCallback {
     function sell(IMetricLiquidityPool pool, uint256 amount) external {
@@ -68,9 +59,8 @@ contract LiquidityExtensionsForkTest is Test {
         if (bytes(url).length == 0) return;
         vm.createSelectFork(url);
         live = true;
-        // The hook is never called here, so a stub that names Liquidity stands in for it.
-        address hook = address(new HookStub(address(LIQUIDITY)));
-        ext = new MetricLiquidityExtension(LIQUIDITY, hook, IMetricFactory(FACTORY));
+        // No hook: the extensions deploy without one.
+        ext = new MetricLiquidityExtension(LIQUIDITY, IMetricFactory(FACTORY));
         manager = LIQUIDITY.manager();
         deal(WETH, address(ext), 100e18);
         // The current bin is word 0 of slot 0 above the pause level: bits 8..23.
@@ -139,8 +129,7 @@ contract LiquidityExtensionsForkTest is Test {
 
     /// The v4 extension trades on the live Metric pool directly, with no v4 wrapper.
     function testTheV4ExtensionSwapsOnTheLiveMetricPool() public onlyFork {
-        V4LiquidityExtension v4 =
-            new V4LiquidityExtension(LIQUIDITY, address(ext.hook()), IMetricFactory(FACTORY));
+        V4LiquidityExtension v4 = new V4LiquidityExtension(LIQUIDITY, IMetricFactory(FACTORY));
         deal(WETH, address(v4), 10e18);
         vm.startPrank(manager);
         v4.addPool(address(POOL));
@@ -259,9 +248,8 @@ contract IndexLiquidityExtensionForkTest is Test {
             new IndexPoolFactory(ISzrLiquidity(address(LIQUIDITY)), makeAddr("cut"));
         IndexPositions positions =
             new IndexPositions(LIQUIDITY.poolManager(), address(indexFactory));
-        address hook = address(new HookStub(address(LIQUIDITY)));
         ext = new IndexLiquidityExtension(
-            LIQUIDITY, hook, IMetricFactory(FACTORY), positions, indexFactory
+            LIQUIDITY, IMetricFactory(FACTORY), positions, indexFactory
         );
         index = _index(indexFactory);
     }
@@ -335,7 +323,8 @@ contract IndexLiquidityExtensionForkTest is Test {
             funded,
             1,
             zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1,
-            block.timestamp
+            block.timestamp,
+            ""
         );
         assertGt(IERC20(szr).balanceOf(address(ext)), UNITS, "SZR bought");
     }
@@ -390,7 +379,8 @@ contract IndexLiquidityExtensionForkTest is Test {
             harvested,
             1,
             zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1,
-            block.timestamp
+            block.timestamp,
+            ""
         );
         retired = IERC20(szr).balanceOf(address(ext)) - held;
         uint256 active = ext.core().activeSupply();

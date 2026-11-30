@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { Vm } from "forge-std/Vm.sol";
+import { StdStorage, stdStorage } from "forge-std/StdStorage.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
@@ -10,11 +11,14 @@ import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
 import { IndexPositions } from "../src/index/IndexPositions.sol";
 import { IndexLiquidityExtension } from "../src/extensions/IndexLiquidityExtension.sol";
 import { LiquidityExtension } from "../src/extensions/LiquidityExtension.sol";
+import { TestAsset } from "./utils/TestAsset.sol";
 import { ExtensionWorld } from "./V4LiquidityExtension.t.sol";
 
 /// @notice The index extension's events (mutation pass, `docs/specs/index-test-gaps.md`),
 /// on the same world as `IndexLiquidityExtension.t.sol`.
 contract IndexLiquidityExtensionGapsTest is ExtensionWorld {
+    using stdStorage for StdStorage;
+
     uint128 internal constant UNITS = 100e18;
     uint256 internal constant FAR = type(uint256).max;
 
@@ -41,7 +45,7 @@ contract IndexLiquidityExtensionGapsTest is ExtensionWorld {
         iext = IndexLiquidityExtension(
             payable(deployCode(
                     "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-                    abi.encode(locker, address(hook), metricFactory, positions, indexFactory)
+                    abi.encode(locker, metricFactory, positions, indexFactory)
                 ))
         );
         index = _index();
@@ -84,12 +88,12 @@ contract IndexLiquidityExtensionGapsTest is ExtensionWorld {
         vm.expectRevert(LiquidityExtension.ZeroAddress.selector);
         deployCode(
             "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-            abi.encode(locker, address(hook), metricFactory, address(0), indexFactory)
+            abi.encode(locker, metricFactory, address(0), indexFactory)
         );
         vm.expectRevert(LiquidityExtension.ZeroAddress.selector);
         deployCode(
             "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-            abi.encode(locker, address(hook), metricFactory, positions, address(0))
+            abi.encode(locker, metricFactory, positions, address(0))
         );
     }
 
@@ -100,7 +104,7 @@ contract IndexLiquidityExtensionGapsTest is ExtensionWorld {
         vm.expectRevert(IndexLiquidityExtension.InvalidPositions.selector);
         deployCode(
             "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-            abi.encode(locker, address(hook), metricFactory, other, indexFactory)
+            abi.encode(locker, metricFactory, other, indexFactory)
         );
     }
 
@@ -191,5 +195,115 @@ contract IndexLiquidityExtensionGapsTest is ExtensionWorld {
         vm.expectEmit(address(iext));
         emit IndexLiquidityExtension.IndexPositionHarvested(id, removed);
         iext.harvestIndexPosition(id, 0, 0, type(uint128).max, FAR);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Hooks (`docs/specs/extension-any-hook.md`)
+    // ---------------------------------------------------------------------------------
+
+    function testRegisterHookRefusesTheIndexContractsAndTheBase() public {
+        address[8] memory refused = [
+            address(positions),
+            address(indexFactory),
+            address(index),
+            address(iext),
+            address(backing),
+            address(szr),
+            address(metricFactory),
+            address(locker)
+        ];
+        for (uint256 at; at < refused.length; at++) {
+            vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+            iext.registerHook(refused[at]);
+        }
+        // A plain contract that nothing holds funds in is fine.
+        iext.registerHook(address(hook));
+        assertTrue(iext.isHook(address(hook)));
+    }
+
+    function testIndexExtensionTakesEtherFromARegisteredHookOnly() public {
+        vm.deal(address(hook), 2);
+        vm.prank(address(hook));
+        (bool ok,) = address(iext).call{ value: 1 }("");
+        assertFalse(ok, "unregistered");
+        iext.registerHook(address(hook));
+        vm.prank(address(hook));
+        (ok,) = address(iext).call{ value: 1 }("");
+        assertTrue(ok, "registered");
+        assertEq(address(iext).balance, 1);
+    }
+
+    /// A token the extension had none of, which arrives with an exit, is out of reach from
+    /// then on, though it was registered while the extension held none.
+    function testAnIndexExitConstituentIsRefusedAtCallTime() public {
+        vm.startPrank(address(iext));
+        coin.transfer(address(1), coin.balanceOf(address(iext)));
+        vm.stopPrank();
+        assertEq(coin.balanceOf(address(iext)), 0);
+        _force(address(coin));
+        uint256[] memory zeros = new uint256[](2);
+        iext.exitIndex(address(index), 1e21, zeros, new address[](0), FAR);
+        assertGt(coin.balanceOf(address(iext)), 0);
+        vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+        iext.hookCall(address(coin), hex"01020304");
+        TestAsset fresh = new TestAsset();
+        fresh.mint(address(iext), 1);
+        vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+        iext.registerHook(address(fresh));
+    }
+
+    /// The non-share currency of a position comes back to the extension on a decrease.
+    function testAPositionsOtherCurrencyIsRefusedAfterADecrease() public {
+        TestAsset other = new TestAsset();
+        PoolKey memory pair = _pair(address(index), address(other), 3_000, address(0));
+        manager.initialize(pair, uint160(1 << 96));
+        _force(address(other));
+        other.mint(address(iext), 1e24);
+        uint256 id = iext.openIndexPosition(pair, lower, upper, UNITS, FAR, FAR, FAR);
+        iext.decreaseIndexPosition(id, UNITS, 0, 0, FAR);
+        assertGt(other.balanceOf(address(iext)), 0);
+        vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+        iext.hookCall(address(other), hex"01020304");
+    }
+
+    /// Fees in the non-share currency arrive by a collect, and stay out of reach.
+    function testAPositionsOtherCurrencyIsRefusedAfterACollect() public {
+        TestAsset other = new TestAsset();
+        PoolKey memory pair = _pair(address(index), address(other), 3_000, address(0));
+        manager.initialize(pair, uint160(1 << 96));
+        _force(address(other));
+        other.mint(address(iext), 1e24);
+        uint256 id = iext.openIndexPosition(pair, lower, upper, UNITS, FAR, FAR, FAR);
+        uint256 before = other.balanceOf(address(iext));
+        other.mint(address(this), 1e18);
+        other.approve(address(swapper), FAR);
+        _trade(pair, address(other), 1e18);
+        iext.collectIndexPosition(id);
+        assertGt(other.balanceOf(address(iext)), before, "fees came in the other currency");
+        vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+        iext.hookCall(address(other), hex"01020304");
+    }
+
+    /// Sets `isHook` as if the address had been registered before it held anything.
+    function _force(address target) internal {
+        stdstore.target(address(iext))
+            .sig("isHook(address)")
+            .with_key(target)
+            .checked_write(true);
+    }
+
+    /// Protected addresses are refused at call time too. `isHook` is set directly, as if the
+    /// address had been registered before it became what it is.
+    function testTheIndexContractsAreRefusedAtCallTime() public {
+        address[3] memory targets = [address(index), address(positions), address(indexFactory)];
+        for (uint256 at; at < targets.length; at++) {
+            stdstore.target(address(iext))
+                .sig("isHook(address)")
+                .with_key(targets[at])
+                .checked_write(true);
+            assertTrue(iext.isHook(targets[at]));
+            vm.expectRevert(LiquidityExtension.InvalidHook.selector);
+            iext.hookCall(targets[at], hex"01020304");
+        }
     }
 }

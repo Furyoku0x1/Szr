@@ -19,11 +19,6 @@ interface IWrapped {
     function withdraw(uint256 amount) external;
 }
 
-interface IMarketHook {
-    function openMarket(address recipient) external returns (uint256 id);
-    function liquidity() external view returns (address);
-}
-
 /// @notice Shared base of the protocol's liquidity extensions: contracts that Liquidity's
 /// manager funds with `sendFunding` and runs, to provide liquidity in pairs without SZR.
 /// @dev Tokens leave only into pools (liquidity or swap input), to Core through `toCore`, and
@@ -34,14 +29,18 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
 
+    // Permit2 can spend any token that trusts it without an allowance, so it is never a hook.
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     uint256 internal constant KIND_SWAP = 0;
-    // Owner calls that `marketCall` refuses, so profit stays payable to this contract and
-    // no market can be given away or taken over.
+    // Hook-owner calls that `hookCall` limits, so profit stays payable to this contract and
+    // no arbitrage-hook market can be given away or taken over.
     bytes4 internal constant SET_RECIPIENT = bytes4(keccak256("setRecipient(uint256,address)"));
     bytes4 internal constant NOMINATE_OWNER =
         bytes4(keccak256("nominateOwner(uint256,address)"));
     bytes4 internal constant OPEN_MARKET = bytes4(keccak256("openMarket(address)"));
     bytes4 internal constant ACCEPT_OWNERSHIP = bytes4(keccak256("acceptOwnership(uint256)"));
+    bytes4 internal constant TRANSFER_OWNER =
+        bytes4(keccak256("transferOwner(uint256,address)"));
 
     struct SwapRequest {
         PoolKey key;
@@ -49,6 +48,7 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
         uint256 amount;
         uint256 minimumOut;
         uint160 sqrtPriceLimitX96;
+        bytes hookData;
     }
 
     Liquidity public immutable liquidity;
@@ -56,10 +56,11 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
     IPoolManager public immutable poolManager;
     address public immutable szr;
     address public immutable weth;
-    address public immutable hook;
     mapping(bytes32 poolId => bool registered) public routeRegistered;
     /// Tokens of a registered route or pool, which anyone may give through `donate`.
     mapping(address asset => bool) public donatable;
+    /// Hooks the manager may send calls to through `hookCall`.
+    mapping(address target => bool) public isHook;
     bytes32 internal expected;
 
     error ZeroAddress();
@@ -83,20 +84,17 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
     event SentToCore(address indexed asset, uint256 amount);
     event Wrapped(uint256 amount);
     event Unwrapped(uint256 amount);
-    event MarketOpened(uint256 indexed marketId);
-    event MarketCalled(bytes4 indexed selector);
+    event HookRegistered(address indexed target);
+    event HookCalled(address indexed target, bytes4 indexed selector);
     event Donated(address indexed donor, address indexed asset, uint256 amount);
 
-    constructor(Liquidity liquidity_, address hook_) {
+    constructor(Liquidity liquidity_) {
         if (address(liquidity_) == address(0)) revert ZeroAddress();
-        if (hook_ == address(0)) revert ZeroAddress();
-        if (IMarketHook(hook_).liquidity() != address(liquidity_)) revert InvalidHook();
         liquidity = liquidity_;
         core = liquidity_.core();
         poolManager = liquidity_.poolManager();
         szr = liquidity_.token();
         weth = liquidity_.backingAsset();
-        hook = hook_;
     }
 
     modifier onlyManager() {
@@ -104,11 +102,12 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
         _;
     }
 
-    /// @dev Plain ETH is taken only from WETH (an unwrap) and the pool manager (a take). A
-    /// donor sends ETH through `donate`.
+    /// @dev Plain ETH is taken only from WETH (an unwrap), the pool manager (a take) and a
+    /// registered hook, which may pay its earnings in ETH. A donor sends ETH through `donate`.
     receive() external payable virtual {
         if (msg.sender == weth) return;
         if (msg.sender == address(poolManager)) return;
+        if (isHook[msg.sender]) return;
         revert UnexpectedEther();
     }
 
@@ -151,14 +150,17 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
         uint256 amountIn,
         uint256 minimumOut,
         uint160 sqrtPriceLimitX96,
-        uint256 deadline
+        uint256 deadline,
+        bytes calldata hookData
     ) external nonReentrant onlyManager returns (uint256 spent, uint256 received) {
         if (block.timestamp > deadline) revert DeadlinePassed();
         if (!routeRegistered[PoolId.unwrap(pool.toId())]) revert UnknownPool();
         if (amountIn > uint256(type(uint128).max)) revert AboveMaximum();
         bytes memory response = _unlock(
             KIND_SWAP,
-            abi.encode(SwapRequest(pool, zeroForOne, amountIn, minimumOut, sqrtPriceLimitX96))
+            abi.encode(
+                SwapRequest(pool, zeroForOne, amountIn, minimumOut, sqrtPriceLimitX96, hookData)
+            )
         );
         (spent, received) = abi.decode(response, (uint256, uint256));
         emit Swapped(PoolId.unwrap(pool.toId()), zeroForOne, spent, received);
@@ -187,35 +189,96 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
         emit SentToCore(asset, amount);
     }
 
-    /// @notice Opens an arbitrage-hook market that this contract owns and is paid by.
-    function openMarket() external nonReentrant onlyManager returns (uint256 marketId) {
-        marketId = IMarketHook(hook).openMarket(address(this));
-        emit MarketOpened(marketId);
+    /// @notice Lets `hookCall` reach a contract. Only a contract that is not protected.
+    function registerHook(address target) external nonReentrant onlyManager {
+        if (target.code.length == 0) revert InvalidHook();
+        if (_isProtected(target)) revert InvalidHook();
+        isHook[target] = true;
+        emit HookRegistered(target);
     }
 
-    /// @notice Forwards an owner call to the hook (createPool, addVenue, setLimits and so
-    /// on). The hook's own owner check limits it to markets this contract owns. The calls
-    /// that could redirect profit or give the market away are refused.
-    function marketCall(bytes calldata data)
+    /// @notice Sends a registered hook any call, except those that move tokens or approvals
+    /// and those that could give an arbitrage-hook market away or redirect its profit. The
+    /// hook's own checks limit the rest. A revert inside the hook bubbles up.
+    function hookCall(address target, bytes calldata data)
         external
         nonReentrant
         onlyManager
         returns (bytes memory result)
     {
+        if (!isHook[target]) revert InvalidHook();
+        // A registered address can become protected later, as the token of a new route.
+        if (_isProtected(target)) revert InvalidHook();
         if (data.length < 4) revert ForbiddenCall();
         bytes4 pick = bytes4(data[:4]);
-        if (pick == SET_RECIPIENT) revert ForbiddenCall();
-        if (pick == NOMINATE_OWNER) revert ForbiddenCall();
-        if (pick == OPEN_MARKET) revert ForbiddenCall();
-        if (pick == ACCEPT_OWNERSHIP) revert ForbiddenCall();
+        _checkSelector(pick, data);
         bool ok;
-        (ok, result) = hook.call(data);
+        (ok, result) = target.call(data);
         if (!ok) {
             assembly ("memory-safe") {
                 revert(add(result, 32), mload(result))
             }
         }
-        emit MarketCalled(pick);
+        emit HookCalled(target, pick);
+    }
+
+    /// @dev Addresses the manager must never reach with `hookCall` or register as a hook:
+    /// everything this contract holds funds or rights in. Subclasses add their own.
+    function _isProtected(address account) internal view virtual returns (bool) {
+        if (account == address(0)) return true;
+        if (account == address(this)) return true;
+        if (account == weth) return true;
+        if (account == szr) return true;
+        if (account == address(core)) return true;
+        if (account == address(liquidity)) return true;
+        if (account == address(poolManager)) return true;
+        if (account == PERMIT2) return true;
+        if (donatable[account]) return true;
+        return _looksLikeToken(account);
+    }
+
+    /// @dev True when `account` answers `balanceOf(this)` with a word, whatever the number.
+    /// A token can be empty now and funded after the manager has set it up as a hook, so
+    /// only a failed or short answer counts as "not a token".
+    function _looksLikeToken(address account) internal view returns (bool) {
+        (bool ok, bytes memory answer) =
+            account.staticcall(abi.encodeWithSelector(0x70a08231, address(this)));
+        if (!ok) return false;
+        return answer.length >= 32;
+    }
+
+    function _checkSelector(bytes4 pick, bytes calldata data) internal view {
+        if (_movesTokens(pick)) revert ForbiddenCall();
+        if (pick == NOMINATE_OWNER) revert ForbiddenCall();
+        if (pick == ACCEPT_OWNERSHIP) revert ForbiddenCall();
+        if (pick == TRANSFER_OWNER) revert ForbiddenCall();
+        if (pick == OPEN_MARKET) _requireSelf(data, 4);
+        if (pick == SET_RECIPIENT) _requireSelf(data, 36);
+    }
+
+    /// @dev The address argument at `start` must be this contract, with clean upper bits.
+    function _requireSelf(bytes calldata data, uint256 start) internal view {
+        if (data.length < start + 32) revert ForbiddenCall();
+        if (bytes32(data[start:start + 32]) != bytes32(uint256(uint160(address(this))))) {
+            revert ForbiddenCall();
+        }
+    }
+
+    function _movesTokens(bytes4 pick) internal pure returns (bool) {
+        if (pick == 0xa9059cbb) return true; // transfer(address,uint256)
+        if (pick == 0x23b872dd) return true; // transferFrom(address,address,uint256)
+        if (pick == 0x095ea7b3) return true; // approve(address,uint256)
+        if (pick == 0x39509351) return true; // increaseAllowance(address,uint256)
+        if (pick == 0xd505accf) return true; // permit(...)
+        if (pick == 0xa22cb465) return true; // setApprovalForAll(address,bool)
+        if (pick == 0x42842e0e) return true; // safeTransferFrom(address,address,uint256)
+        if (pick == 0xb88d4fde) return true; // safeTransferFrom(address,address,uint256,bytes)
+        if (pick == 0xf242432a) return true; // 1155 safeTransferFrom(...)
+        if (pick == 0x2eb2c2d6) return true; // safeBatchTransferFrom(...)
+        if (pick == 0x095bcdb6) return true; // 6909 transfer(address,uint256,uint256)
+        if (pick == 0xfe99049a) return true; // 6909 transferFrom(...)
+        if (pick == 0x426a8493) return true; // 6909 approve(address,uint256,uint256)
+        return pick == 0x558a7297; // setOperator(address,bool)
     }
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
@@ -250,7 +313,7 @@ abstract contract LiquidityExtension is ReentrancyGuard, Multicallable, IUnlockC
                 amountSpecified: -int256(request.amount),
                 sqrtPriceLimitX96: request.sqrtPriceLimitX96
             }),
-            ""
+            request.hookData
         );
         int128 input = request.zeroForOne ? delta.amount0() : delta.amount1();
         int128 output = request.zeroForOne ? delta.amount1() : delta.amount0();

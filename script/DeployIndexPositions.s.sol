@@ -20,13 +20,11 @@ contract DeployIndexPositions is Script {
 
     struct Config {
         Liquidity liquidity;
-        address hook;
         IMetricFactory metricFactory;
         IndexPoolFactory indexFactory;
     }
 
     error MissingLiquidity();
-    error MissingHook();
     error MissingMetricFactory();
     error MissingIndexFactory();
 
@@ -37,7 +35,6 @@ contract DeployIndexPositions is Script {
         return run(
             Config(
                 Liquidity(vm.envAddress("LIQUIDITY")),
-                vm.envAddress("ARBITRAGE_HOOK"),
                 IMetricFactory(vm.envOr("METRIC_FACTORY", METRIC_FACTORY)),
                 IndexPoolFactory(vm.envAddress("INDEX_FACTORY"))
             )
@@ -50,14 +47,13 @@ contract DeployIndexPositions is Script {
         returns (IndexPositions positions, IndexLiquidityExtension extension)
     {
         if (address(config.liquidity).code.length == 0) revert MissingLiquidity();
-        if (config.hook.code.length == 0) revert MissingHook();
         if (address(config.metricFactory).code.length == 0) revert MissingMetricFactory();
         if (address(config.indexFactory).code.length == 0) revert MissingIndexFactory();
         vm.startBroadcast();
         positions =
             new IndexPositions(config.liquidity.poolManager(), address(config.indexFactory));
         extension = new IndexLiquidityExtension(
-            config.liquidity, config.hook, config.metricFactory, positions, config.indexFactory
+            config.liquidity, config.metricFactory, positions, config.indexFactory
         );
         vm.stopBroadcast();
         console2.log("INDEX_POSITIONS", address(positions));

@@ -28,6 +28,8 @@ contract MetricExtensionHandler is Test {
     address internal szr;
     PoolKey internal route;
     address[3] internal strangers = [address(0x5757), address(0xA11CE), address(0xB0B0)];
+    address internal hook;
+    bool internal registered;
     uint256[] public markets;
     uint256 public strangerSuccesses;
     // ETH created out of nothing by `fund`, for the ETH conservation check.
@@ -60,7 +62,8 @@ contract MetricExtensionHandler is Test {
         SwapPool pool_,
         TestAsset[3] memory coins_,
         address szr_,
-        PoolKey memory route_
+        PoolKey memory route_,
+        address hook_
     ) {
         mext = mext_;
         manager = manager_;
@@ -69,6 +72,7 @@ contract MetricExtensionHandler is Test {
         coins = coins_;
         szr = szr_;
         route = route_;
+        hook = hook_;
     }
 
     function marketCount() external view returns (uint256) {
@@ -121,7 +125,7 @@ contract MetricExtensionHandler is Test {
     }
 
     /// Every handler call first takes one step of this cycle: add, remove, swap, an allowed
-    /// marketCall and toCore, so a run always does each of them as the manager.
+    /// hookCall and toCore, so a run always does each of them as the manager.
     /// The removal reuses the last add's salt, so the shares it takes are held and it removes
     /// something. The handover comes after the first cycle, so every run
     /// crosses it.
@@ -265,9 +269,18 @@ contract MetricExtensionHandler is Test {
     }
 
     function _open() internal {
+        if (!registered) {
+            registered = true;
+            vm.prank(manager);
+            mext.registerHook(hook);
+        }
         vm.prank(manager);
-        try mext.openMarket() returns (uint256 id) {
-            markets.push(id);
+        try mext.hookCall(
+            hook, abi.encodeWithSignature("openMarket(address)", address(mext))
+        ) returns (
+            bytes memory result
+        ) {
+            markets.push(abi.decode(result, (uint256)));
         } catch { }
     }
 
@@ -282,7 +295,7 @@ contract MetricExtensionHandler is Test {
         if (kind == 0) {
             bool zero = (seed >> 24) % 2 == 0;
             return abi.encodeCall(
-                mext.swap, (route, zero, amount, 0, _limit(zero), block.timestamp)
+                mext.swap, (route, zero, amount, 0, _limit(zero), block.timestamp, "")
             );
         }
         if (kind == 1) return _addData(seed);
@@ -301,11 +314,16 @@ contract MetricExtensionHandler is Test {
         }
         if (kind == 15) return abi.encodeCall(mext.addPool, (address(pool)));
         if (kind == 16) return abi.encodeCall(mext.registerRoute, (route));
-        if (kind == 17) return abi.encodeCall(mext.openMarket, ());
+        if (kind == 17) {
+            return abi.encodeCall(
+                mext.hookCall,
+                (hook, abi.encodeWithSignature("openMarket(address)", address(mext)))
+            );
+        }
         if (kind == 18) return abi.encodeCall(mext.unlockCallback, (""));
         uint256 id = markets.length == 0 ? 0 : markets[(seed >> 32) % markets.length];
         address[4] memory who = [address(0x5757), address(0xBEEF), address(0xA11CE), manager];
-        return abi.encodeCall(mext.marketCall, (_market(kind, id, who[(seed >> 40) % 4])));
+        return abi.encodeCall(mext.hookCall, (hook, _market(kind, id, who[(seed >> 40) % 4])));
     }
 
     function _addData(uint256 seed) internal returns (bytes memory) {
@@ -390,7 +408,7 @@ contract MetricLiquidityExtensionInvariantTest is MetricExtensionWorld {
         szr.transfer(address(mext), 1_000e18);
         TestAsset[3] memory coins = [coin, usd, TestAsset(address(backing))];
         handler = new MetricExtensionHandler(
-            mext, address(this), locker, pool, coins, address(szr), open
+            mext, address(this), locker, pool, coins, address(szr), open, address(hook)
         );
         allowed = [
             address(ext),
@@ -512,7 +530,7 @@ contract MetricLiquidityExtensionInvariantTest is MetricExtensionWorld {
         console2.log("to core", handler.toCores());
         console2.log("handed over", handler.handedOver());
         assertTrue(handler.handedOver(), "the handover never happened");
-        assertGt(handler.marketCalls(), 0, "no allowed marketCall succeeded");
+        assertGt(handler.marketCalls(), 0, "no allowed hookCall succeeded");
         assertGt(handler.toCores(), 0, "no toCore succeeded");
         assertGt(handler.adds(), 0, "no add succeeded");
         assertGt(handler.removes(), 0, "no removal succeeded");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import { IHooks } from "v4-core/interfaces/IHooks.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { Currency } from "v4-core/types/Currency.sol";
@@ -10,7 +11,7 @@ import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
 import { IndexPositions } from "../src/index/IndexPositions.sol";
 import { IndexLiquidityExtension } from "../src/extensions/IndexLiquidityExtension.sol";
 import { LiquidityExtension } from "../src/extensions/LiquidityExtension.sol";
-import { MetricSwapping } from "../src/extensions/MetricSwapping.sol";
+import { RecordingHook } from "./LiquidityExtensionHooks.t.sol";
 import { PoolSwapTest } from "v4-core/test/PoolSwapTest.sol";
 import { SqrtPriceMath } from "v4-core/libraries/SqrtPriceMath.sol";
 import { StateLibrary } from "v4-core/libraries/StateLibrary.sol";
@@ -52,7 +53,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         iext = IndexLiquidityExtension(
             payable(deployCode(
                     "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-                    abi.encode(locker, address(hook), metricFactory, positions, indexFactory)
+                    abi.encode(locker, metricFactory, positions, indexFactory)
                 ))
         );
         index = _index();
@@ -241,7 +242,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         iext.registerRoute(key);
         bool zeroForOne = Currency.unwrap(key.currency0) == address(index);
         (uint256 spent, uint256 bought) =
-            iext.swap(key, zeroForOne, shares, 1, zeroForOne ? FLOOR : CEILING, FAR);
+            iext.swap(key, zeroForOne, shares, 1, zeroForOne ? FLOOR : CEILING, FAR, "");
         assertEq(spent, shares);
         uint256 harvested = szr.balanceOf(address(iext)) - held;
         assertGt(harvested, bought);
@@ -339,20 +340,28 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         assertTrue(ok);
     }
 
-    function testRefusesAForeignHook() public {
-        // Swap permissions only, as the arbitrage hook has, so `IndexPositions` itself would
-        // take the pool; only the extension's own rule refuses it.
-        address other = address(uint160(0xF0 << 152 | 1 << 7 | 1 << 6));
-        PoolKey memory foreign = _pair(address(index), address(szr), 3_000, other);
-        manager.initialize(foreign, uint160(1 << 96));
-        vm.expectRevert(MetricSwapping.InvalidPool.selector);
-        iext.openIndexPosition(foreign, lower, upper, UNITS, FAR, FAR, FAR);
+    /// A hook with every liquidity and swap callback and no return delta.
+    function _foreignHook() internal returns (address at) {
+        at = address(uint160(0xA0 << 152 | 0xFC0));
+        deployCodeTo("LiquidityExtensionHooks.t.sol:RecordingHook", at);
     }
 
-    /// A position handed over with `transferOwner` on a foreign hook's pool is never
-    /// funded by the extension.
-    function testIncreaseRefusesAGivenPositionOnAForeignHook() public {
-        address other = address(uint160(0xF0 << 152 | 1 << 7 | 1 << 6));
+    /// Any hook without a liquidity return-delta flag takes a position, as `IndexPositions`
+    /// itself allows.
+    function testOpensOnAForeignHook() public {
+        address other = _foreignHook();
+        PoolKey memory foreign = _pair(address(index), address(szr), 3_000, other);
+        manager.initialize(foreign, uint160(1 << 96));
+        uint256 id = iext.openIndexPosition(foreign, lower, upper, UNITS, FAR, FAR, FAR);
+        (address owner,,,, uint128 liquidity,,) = positions.position(id);
+        assertEq(owner, address(iext));
+        assertEq(liquidity, UNITS);
+        assertEq(RecordingHook(payable(other)).count(IHooks.beforeAddLiquidity.selector), 1);
+    }
+
+    /// A position handed over with `transferOwner` on a foreign hook's pool is funded too.
+    function testIncreasesAGivenPositionOnAForeignHook() public {
+        address other = _foreignHook();
         PoolKey memory foreign = _pair(address(index), address(szr), 3_000, other);
         manager.initialize(foreign, uint160(1 << 96));
         address stranger = makeAddr("stranger");
@@ -364,8 +373,19 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         uint256 id = positions.open(foreign, lower, upper, UNITS, FAR, FAR, FAR);
         positions.transferOwner(id, address(iext));
         vm.stopPrank();
-        vm.expectRevert(MetricSwapping.InvalidPool.selector);
         iext.increaseIndexPosition(id, UNITS, FAR, FAR, FAR);
+        (,,,, uint128 liquidity,,) = positions.position(id);
+        assertEq(liquidity, 2 * UNITS);
+        assertEq(RecordingHook(payable(other)).count(IHooks.afterAddLiquidity.selector), 2);
+    }
+
+    /// `IndexPositions` still refuses a return-delta hook, so the extension needs no check.
+    function testARoutedDeltaHookIsStillRefusedByThePositions() public {
+        address delta = address(uint160(0xF1 << 152 | 1 << 10 | 1 << 1));
+        PoolKey memory foreign = _pair(address(index), address(szr), 3_000, delta);
+        manager.initialize(foreign, uint160(1 << 96));
+        vm.expectRevert(IndexPositions.InvalidPool.selector);
+        iext.openIndexPosition(foreign, lower, upper, UNITS, FAR, FAR, FAR);
     }
 
     function testAcceptsThePoolsOfItsOwnHook() public {
@@ -384,7 +404,7 @@ contract IndexLiquidityExtensionTest is ExtensionWorld {
         vm.expectRevert(IndexLiquidityExtension.InvalidPositions.selector);
         deployCode(
             "IndexLiquidityExtension.sol:IndexLiquidityExtension",
-            abi.encode(locker, address(hook), metricFactory, other, indexFactory)
+            abi.encode(locker, metricFactory, other, indexFactory)
         );
     }
 

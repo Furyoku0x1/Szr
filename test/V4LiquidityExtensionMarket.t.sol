@@ -14,16 +14,16 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         bytes[] memory calls = new bytes[](11);
         calls[0] = abi.encodeCall(ext.registerRoute, (pool));
-        calls[1] = abi.encodeCall(ext.swap, (pool, true, 1, 0, FLOOR, block.timestamp));
+        calls[1] = abi.encodeCall(ext.swap, (pool, true, 1, 0, FLOOR, block.timestamp, ""));
         calls[2] = abi.encodeCall(ext.wrap, (1));
         calls[3] = abi.encodeCall(ext.unwrap, (1));
         calls[4] = abi.encodeCall(ext.toCore, (address(backing), 1));
-        calls[5] = abi.encodeCall(ext.openMarket, ());
-        calls[6] = abi.encodeCall(ext.marketCall, (""));
+        calls[5] = abi.encodeCall(ext.registerHook, (address(hook)));
+        calls[6] = abi.encodeCall(ext.hookCall, (address(hook), ""));
         calls[7] = abi.encodeCall(ext.addPosition, (pool, int24(-60), int24(60)));
-        calls[8] = abi.encodeCall(ext.collect, (0));
-        calls[9] = abi.encodeCall(ext.deploy, (0, 1, 1, 1, block.timestamp));
-        calls[10] = abi.encodeCall(ext.withdraw, (0, 1, 0, 0, block.timestamp));
+        calls[8] = abi.encodeCall(ext.collect, (0, ""));
+        calls[9] = abi.encodeCall(ext.deploy, (0, 1, 1, 1, block.timestamp, ""));
+        calls[10] = abi.encodeCall(ext.withdraw, (0, 1, 0, 0, block.timestamp, ""));
         for (uint256 index; index < calls.length; index++) {
             vm.prank(alice);
             (bool ok, bytes memory data) = address(ext).call(calls[index]);
@@ -59,7 +59,7 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
     function testSwapNeedsARouteAndHonoursMinimumAndDeadline() public {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         vm.expectRevert(LiquidityExtension.UnknownPool.selector);
-        ext.swap(pool, true, 1e18, 0, FLOOR, block.timestamp);
+        ext.swap(pool, true, 1e18, 0, FLOOR, block.timestamp, "");
         _route(pool);
         uint256 before = coin.balanceOf(address(ext));
         uint256 got = _extSwap(pool, address(backing), 1_000e18, 1);
@@ -69,7 +69,9 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         _extSwap(pool, address(backing), 1_000e18, 1_000e18);
         bool zeroForOne = Currency.unwrap(pool.currency0) == address(backing);
         vm.expectRevert(LiquidityExtension.DeadlinePassed.selector);
-        ext.swap(pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp - 1);
+        ext.swap(
+            pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp - 1, ""
+        );
     }
 
     /// A gap left open in SZR's market is closed by the next swap through its pool, and a
@@ -83,7 +85,7 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         bool zeroForOne = Currency.unwrap(usdPool.currency0) == address(usd);
         bytes memory call = abi.encodeCall(
             ext.swap,
-            (usdPool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp)
+            (usdPool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp, "")
         );
         uint256 snapshot = vm.snapshotState();
         (bool ok, bytes memory data) = address(ext).call{ gas: 300_000 }(call);
@@ -145,21 +147,21 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         assertFalse(ok, "not even the manager's friends");
     }
 
-    /// The extension opens a market, creates its pools through `marketCall`, and a swap by
+    /// The extension opens a market, creates its pools through `hookCall`, and a swap by
     /// someone else pays the market's profit to the extension.
     function testOwnMarketPaysTheExtension() public {
-        uint256 market = ext.openMarket();
+        uint256 market = _openMarketOf(ext);
         assertEq(hook.market(market).owner, address(ext));
         assertEq(hook.market(market).recipient, address(ext));
         id = market;
         team = address(ext);
         address[] memory chosen = new address[](1);
         chosen[0] = address(backing);
-        ext.marketCall(abi.encodeCall(hook.setTokens, (market, chosen)));
+        _hc(ext, abi.encodeCall(hook.setTokens, (market, chosen)));
         PoolKey memory one = _pair(address(backing), address(coin), 1_000, address(hook));
         PoolKey memory two = _pair(address(backing), address(coin), 200, address(hook));
-        ext.marketCall(abi.encodeCall(hook.createPool, (market, one, uint160(1 << 96))));
-        ext.marketCall(abi.encodeCall(hook.createPool, (market, two, uint160(1 << 96))));
+        _hc(ext, abi.encodeCall(hook.createPool, (market, one, uint160(1 << 96))));
+        _hc(ext, abi.encodeCall(hook.createPool, (market, two, uint160(1 << 96))));
         _provide(one, 1_000_000e18);
         _provide(two, 1_000_000e18);
         _lead(address(backing), address(coin), _list(_id(one), _id(two)));
@@ -173,21 +175,21 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         hook.createPool(market, one, uint160(1 << 96));
     }
 
-    function testMarketCallRefusesRedirectingCalls() public {
-        uint256 market = ext.openMarket();
+    function testHookCallRefusesRedirectingCalls() public {
+        uint256 market = _openMarketOf(ext);
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        ext.marketCall(abi.encodeCall(hook.setRecipient, (market, alice)));
+        _hc(ext, abi.encodeCall(hook.setRecipient, (market, alice)));
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        ext.marketCall(abi.encodeCall(hook.nominateOwner, (market, alice)));
+        _hc(ext, abi.encodeCall(hook.nominateOwner, (market, alice)));
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        ext.marketCall(abi.encodeCall(hook.openMarket, (alice)));
+        _hc(ext, abi.encodeCall(hook.openMarket, (alice)));
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        ext.marketCall(abi.encodeCall(hook.acceptOwnership, (market)));
+        _hc(ext, abi.encodeCall(hook.acceptOwnership, (market)));
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        ext.marketCall("");
+        _hc(ext, "");
         // The hook's own owner check still applies to a market the extension does not own.
         vm.expectRevert(ArbitrageLogic.NotManager.selector);
-        ext.marketCall(abi.encodeCall(hook.untrack, (market + 1, bytes32(0))));
+        _hc(ext, abi.encodeCall(hook.untrack, (market + 1, bytes32(0))));
     }
 
     /// Liquidity can send untouched sale funding here after the notice period.
@@ -219,10 +221,10 @@ contract LiquidityExtensionSharedTest is ExtensionWorld {
         // A finished swap leaves nothing pending, so replaying its payload is refused.
         _route(pool);
         bool zeroForOne = Currency.unwrap(pool.currency0) == address(backing);
-        ext.swap(pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp);
+        ext.swap(pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp, "");
         bytes memory request = abi.encode(
             LiquidityExtension.SwapRequest(
-                pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING
+                pool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, ""
             )
         );
         vm.prank(address(manager));

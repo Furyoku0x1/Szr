@@ -18,19 +18,16 @@ contract DeployLiquidityExtensions is Script {
 
     struct Config {
         Liquidity liquidity;
-        address hook;
         IMetricFactory metricFactory;
     }
 
     error MissingLiquidity();
-    error MissingHook();
     error MissingMetricFactory();
 
     function run() external returns (V4LiquidityExtension v4, MetricLiquidityExtension metric) {
         return run(
             Config(
                 Liquidity(vm.envAddress("LIQUIDITY")),
-                vm.envAddress("ARBITRAGE_HOOK"),
                 IMetricFactory(vm.envOr("METRIC_FACTORY", METRIC_FACTORY))
             )
         );
@@ -42,12 +39,10 @@ contract DeployLiquidityExtensions is Script {
         returns (V4LiquidityExtension v4, MetricLiquidityExtension metric)
     {
         if (address(config.liquidity).code.length == 0) revert MissingLiquidity();
-        if (config.hook.code.length == 0) revert MissingHook();
         if (address(config.metricFactory).code.length == 0) revert MissingMetricFactory();
         vm.startBroadcast();
-        v4 = new V4LiquidityExtension(config.liquidity, config.hook, config.metricFactory);
-        metric =
-            new MetricLiquidityExtension(config.liquidity, config.hook, config.metricFactory);
+        v4 = new V4LiquidityExtension(config.liquidity, config.metricFactory);
+        metric = new MetricLiquidityExtension(config.liquidity, config.metricFactory);
         vm.stopBroadcast();
         console2.log("V4_LIQUIDITY_EXTENSION", address(v4));
         console2.log("METRIC_LIQUIDITY_EXTENSION", address(metric));

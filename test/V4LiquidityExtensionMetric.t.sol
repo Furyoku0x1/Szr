@@ -112,9 +112,8 @@ contract V4LiquidityExtensionMetricTest is MetricExtensionWorld {
     }
 
     function testAMetricPoolsTokensBecomeDonatable() public {
-        V4LiquidityExtension fresh = new V4LiquidityExtension(
-            locker, address(hook), IMetricFactory(address(metricFactory))
-        );
+        V4LiquidityExtension fresh =
+            new V4LiquidityExtension(locker, IMetricFactory(address(metricFactory)));
         assertFalse(fresh.donatable(address(t0)), "not before");
         fresh.addPool(address(pool));
         assertTrue(fresh.donatable(address(t0)), "token0");
@@ -123,6 +122,6 @@ contract V4LiquidityExtensionMetricTest is MetricExtensionWorld {
 
     function testTheConstructorRefusesAZeroFactory() public {
         vm.expectRevert(LiquidityExtension.ZeroAddress.selector);
-        new V4LiquidityExtension(locker, address(hook), IMetricFactory(address(0)));
+        new V4LiquidityExtension(locker, IMetricFactory(address(0)));
     }
 }

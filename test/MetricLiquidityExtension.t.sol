@@ -157,7 +157,7 @@ abstract contract MetricExtensionWorld is ExtensionWorld {
         mext = MetricLiquidityExtension(
             payable(deployCode(
                     "MetricLiquidityExtension.sol:MetricLiquidityExtension",
-                    abi.encode(locker, address(hook), address(metricFactory))
+                    abi.encode(locker, address(metricFactory))
                 ))
         );
         (t0, t1) = address(coin) < address(usd) ? (coin, usd) : (usd, coin);

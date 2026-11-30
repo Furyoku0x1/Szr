@@ -22,6 +22,8 @@ contract ExtensionHandler is Test {
     address internal szr;
     PoolKey[2] internal pools;
     SwapPool internal metricPool;
+    address internal hook;
+    bool internal registered;
     // The last slot takes the old manager after the handover.
     address[3] internal strangers = [address(0x5757), address(0xA11CE), address(0xB0B0)];
     uint256[] public markets;
@@ -37,7 +39,8 @@ contract ExtensionHandler is Test {
         address szr_,
         PoolKey memory one,
         PoolKey memory two,
-        SwapPool metricPool_
+        SwapPool metricPool_,
+        address hook_
     ) {
         ext = ext_;
         manager = manager_;
@@ -47,6 +50,7 @@ contract ExtensionHandler is Test {
         pools[0] = one;
         pools[1] = two;
         metricPool = metricPool_;
+        hook = hook_;
     }
 
     function marketCount() external view returns (uint256) {
@@ -117,6 +121,7 @@ contract ExtensionHandler is Test {
             if (ok) strangerSuccesses++;
             return;
         }
+        _register();
         if (kind % 14 == 8) _open();
         vm.prank(manager);
         address(ext).call(data);
@@ -135,10 +140,22 @@ contract ExtensionHandler is Test {
         manager = heir;
     }
 
-    function _open() internal {
+    function _register() internal {
+        if (registered) return;
+        registered = true;
         vm.prank(manager);
-        try ext.openMarket() returns (uint256 id) {
-            markets.push(id);
+        ext.registerHook(hook);
+    }
+
+    function _open() internal {
+        _register();
+        vm.prank(manager);
+        try ext.hookCall(
+            hook, abi.encodeWithSignature("openMarket(address)", address(ext))
+        ) returns (
+            bytes memory result
+        ) {
+            markets.push(abi.decode(result, (uint256)));
         } catch { }
     }
 
@@ -156,19 +173,29 @@ contract ExtensionHandler is Test {
         if (kind == 0) {
             return abi.encodeCall(
                 ext.swap,
-                (pools[index], zeroForOne, amount, 0, _limit(zeroForOne), block.timestamp)
+                (pools[index], zeroForOne, amount, 0, _limit(zeroForOne), block.timestamp, "")
             );
         }
         if (kind == 1) {
             return abi.encodeCall(
                 ext.deploy,
-                (index, uint128(amount), type(uint256).max, type(uint256).max, block.timestamp)
+                (
+                    index,
+                    uint128(amount),
+                    type(uint256).max,
+                    type(uint256).max,
+                    block.timestamp,
+                    ""
+                )
             );
         }
         if (kind == 2) {
-            return abi.encodeCall(ext.withdraw, (index, uint128(amount), 0, 0, block.timestamp));
+            return
+                abi.encodeCall(
+                    ext.withdraw, (index, uint128(amount), 0, 0, block.timestamp, "")
+                );
         }
-        if (kind == 3) return abi.encodeCall(ext.collect, (index));
+        if (kind == 3) return abi.encodeCall(ext.collect, (index, ""));
         if (kind == 4) return abi.encodeCall(ext.wrap, (amount % 5e18));
         if (kind == 5) return abi.encodeCall(ext.unwrap, (amount % 5e18));
         if (kind == 6) {
@@ -180,7 +207,7 @@ contract ExtensionHandler is Test {
                 ext.swapMetric, (address(metricPool), zeroForOne, amount, 0, 0, block.timestamp)
             );
         }
-        return abi.encodeCall(ext.marketCall, (_market(kind, id, target)));
+        return abi.encodeCall(ext.hookCall, (hook, _market(kind, id, target)));
     }
 
     /// A Metric swap the manager can afford and the pool can fill, so it must succeed.
@@ -273,7 +300,7 @@ contract LiquidityExtensionInvariantTest is MetricExtensionWorld {
         ext.addPool(address(pool));
         TestAsset[3] memory coins = [coin, usd, TestAsset(address(backing))];
         handler = new ExtensionHandler(
-            ext, address(this), locker, coins, address(szr), open, first, pool
+            ext, address(this), locker, coins, address(szr), open, first, pool, address(hook)
         );
         allowed = [
             address(ext),

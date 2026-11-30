@@ -44,9 +44,7 @@ abstract contract MetricSwapping is LiquidityExtension, IMetricSwapCallback {
     event MetricPoolAdded(address indexed pool);
     event MetricSwapped(address indexed pool, bool zeroForOne, uint256 spent, uint256 got);
 
-    constructor(Liquidity liquidity_, address hook_, IMetricFactory factory_)
-        LiquidityExtension(liquidity_, hook_)
-    {
+    constructor(Liquidity liquidity_, IMetricFactory factory_) LiquidityExtension(liquidity_) {
         if (address(factory_) == address(0)) revert ZeroAddress();
         factory = factory_;
     }
@@ -103,6 +101,14 @@ abstract contract MetricSwapping is LiquidityExtension, IMetricSwapCallback {
             _send(info.token1, uint256(amount1));
             sent1 += uint256(amount1);
         }
+    }
+
+    /// @dev The factory and every pool of it, added or not, hold or can take this contract's
+    /// tokens.
+    function _isProtected(address account) internal view virtual override returns (bool) {
+        if (account == address(factory)) return true;
+        if (factory.isPool(account)) return true;
+        return super._isProtected(account);
     }
 
     /// @dev A further check before a pool is added. Holding positions needs more than

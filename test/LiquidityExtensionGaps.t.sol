@@ -62,8 +62,8 @@ contract HostileRouteHook {
         bytes[] memory batch = new bytes[](1);
         batch[0] = abi.encodeCall(LiquidityExtension.wrap, (1));
         bytes[4] memory calls = [
-            abi.encodeCall(LiquidityExtension.swap, (key, true, 1e18, 0, 1 << 70, 1 << 40)),
-            abi.encodeCall(LiquidityExtension.marketCall, (hex"12345678")),
+            abi.encodeCall(LiquidityExtension.swap, (key, true, 1e18, 0, 1 << 70, 1 << 40, "")),
+            abi.encodeCall(LiquidityExtension.hookCall, (address(this), hex"12345678")),
             abi.encodeWithSignature("multicall(bytes[])", batch),
             abi.encodeCall(LiquidityExtension.unlockCallback, (hex""))
         ];
@@ -130,8 +130,11 @@ contract LiquidityExtensionGapsTest is MetricExtensionWorld {
         x.multicall(calls);
         assertEq(address(x).balance, 2e18, "the wrap was rolled back");
         assertEq(backing.balanceOf(address(x)), held, "no WETH made");
-        // A refused market call inside a batch fails the batch.
-        calls[1] = abi.encodeCall(x.marketCall, (abi.encodeCall(hook.openMarket, (alice))));
+        // A refused hook call inside a batch fails the batch.
+        x.registerHook(address(hook));
+        calls[1] = abi.encodeCall(
+            x.hookCall, (address(hook), abi.encodeCall(hook.openMarket, (alice)))
+        );
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
         x.multicall(calls);
         assertEq(address(x).balance, 2e18, "nothing applied");
@@ -190,7 +193,7 @@ contract LiquidityExtensionGapsTest is MetricExtensionWorld {
     {
         bool zeroForOne = Currency.unwrap(key.currency0) == address(backing);
         (spent, got) = ext.swap(
-            key, zeroForOne, amount, minimum, zeroForOne ? FLOOR : CEILING, block.timestamp
+            key, zeroForOne, amount, minimum, zeroForOne ? FLOOR : CEILING, block.timestamp, ""
         );
     }
 
@@ -204,7 +207,7 @@ contract LiquidityExtensionGapsTest is MetricExtensionWorld {
         assertEq(evil.successes(), 0, "and none worked");
         bytes4 busy = ReentrancyGuard.Reentrancy.selector;
         assertEq(evil.reasons(0), busy, "swap is busy");
-        assertEq(evil.reasons(1), busy, "marketCall is busy");
+        assertEq(evil.reasons(1), busy, "hookCall is busy");
         assertEq(evil.reasons(2), busy, "multicall is busy");
         assertEq(evil.reasons(3), LiquidityExtension.NotPoolManager.selector, "not the manager");
         assertEq(backing.balanceOf(address(ext)), backingBefore - spent, "only its amounts");
@@ -308,7 +311,7 @@ contract LiquidityExtensionGapsTest is MetricExtensionWorld {
         uint256 coinBefore = coin.balanceOf(address(ext));
         vm.recordLogs();
         (uint256 spent, uint256 got) = ext.swap(
-            key, zeroForOne, amount, 1, zeroForOne ? FLOOR : CEILING, block.timestamp
+            key, zeroForOne, amount, 1, zeroForOne ? FLOOR : CEILING, block.timestamp, ""
         );
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes memory seen;
@@ -344,7 +347,7 @@ contract LiquidityExtensionGapsTest is MetricExtensionWorld {
         ext.registerRoute(hooked);
         _trade(venue, address(coin), 50_000e18);
         bytes memory call =
-            abi.encodeCall(ext.swap, (hooked, true, 1e18, 0, FLOOR, block.timestamp));
+            abi.encodeCall(ext.swap, (hooked, true, 1e18, 0, FLOOR, block.timestamp, ""));
         uint256 snapshot = vm.snapshotState();
         (bool ok, bytes memory data) = address(ext).call{ gas: 300_000 }(call);
         assertFalse(ok, "short gas reverts");

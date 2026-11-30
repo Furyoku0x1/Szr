@@ -5,26 +5,15 @@ import { MarketsWorld } from "./ArbitrageMarkets.t.sol";
 import { WrappingAsset } from "./utils/ArbitrageNative.sol";
 import { TestAsset } from "./utils/TestAsset.sol";
 import { MockMetricFactory } from "./utils/metric/MockMetricPool.sol";
-import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 import { V4LiquidityExtension } from "../src/extensions/V4LiquidityExtension.sol";
 import { LiquidityExtension } from "../src/extensions/LiquidityExtension.sol";
 import { MetricSwapping } from "../src/extensions/MetricSwapping.sol";
 import { Vm } from "forge-std/Vm.sol";
 import { PoolSwapTest } from "v4-core/test/PoolSwapTest.sol";
-import { IHooks } from "v4-core/interfaces/IHooks.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { Currency } from "v4-core/types/Currency.sol";
-
-/// @dev Stands in for the hook where only its `liquidity()` is read.
-contract HookStub {
-    address public liquidity;
-
-    constructor(address liquidity_) {
-        liquidity = liquidity_;
-    }
-}
 
 /// @dev The real Core, Liquidity, pool manager and arbitrage hook with a v4 extension next
 /// to them. This contract is Liquidity's manager, as in every world. The world's WETH is
@@ -48,7 +37,7 @@ abstract contract ExtensionWorld is MarketsWorld {
         ext = V4LiquidityExtension(
             payable(deployCode(
                     "V4LiquidityExtension.sol:V4LiquidityExtension",
-                    abi.encode(locker, address(hook), address(metricFactory))
+                    abi.encode(locker, address(metricFactory))
                 ))
         );
         backing.mint(address(ext), HELD);
@@ -56,6 +45,18 @@ abstract contract ExtensionWorld is MarketsWorld {
         usd.mint(address(ext), HELD);
         // The extension holds SZR as well, as it would after buying some.
         szr.transfer(address(ext), 1_000e18);
+    }
+
+    /// Registers the arbitrage hook with `x` and has `x` open a market it owns.
+    function _openMarketOf(LiquidityExtension x) internal returns (uint256 market) {
+        x.registerHook(address(hook));
+        bytes memory result =
+            x.hookCall(address(hook), abi.encodeCall(hook.openMarket, (address(x))));
+        market = abi.decode(result, (uint256));
+    }
+
+    function _hc(LiquidityExtension x, bytes memory data) internal {
+        x.hookCall(address(hook), data);
     }
 
     function _route(PoolKey memory pool) internal {
@@ -69,7 +70,7 @@ abstract contract ExtensionWorld is MarketsWorld {
     {
         bool zeroForOne = Currency.unwrap(pool.currency0) == input;
         (, received) = ext.swap(
-            pool, zeroForOne, amount, minimum, zeroForOne ? FLOOR : CEILING, block.timestamp
+            pool, zeroForOne, amount, minimum, zeroForOne ? FLOOR : CEILING, block.timestamp, ""
         );
     }
 
@@ -117,18 +118,18 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     function _cycle(PoolKey memory pool, address input) internal {
         uint256 pid = _position(pool);
         (uint256 before0, uint256 before1) = _balances(pool);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         (uint256 deployed0, uint256 deployed1) = _balances(pool);
         assertLt(deployed0, before0, "token0 deployed");
         assertLt(deployed1, before1, "token1 deployed");
         _tradeBy(pool, input, 20_000e18);
         (uint256 beforeCollect0, uint256 beforeCollect1) = _balances(pool);
-        ext.collect(pid);
+        ext.collect(pid, "");
         (uint256 afterCollect0, uint256 afterCollect1) = _balances(pool);
         assertGe(afterCollect0, beforeCollect0, "fees landed here");
         assertGe(afterCollect1, beforeCollect1, "fees landed here");
         assertGt(afterCollect0 + afterCollect1, beforeCollect0 + beforeCollect1, "some fee");
-        ext.withdraw(pid, UNITS, 0, 0, block.timestamp);
+        ext.withdraw(pid, UNITS, 0, 0, block.timestamp, "");
         (uint256 end0, uint256 end1) = _balances(pool);
         assertGt(end0, afterCollect0, "token0 came back");
         assertGt(end1, afterCollect1, "token1 came back");
@@ -179,18 +180,18 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         uint256 pid = _position(pool);
         vm.expectRevert(LiquidityExtension.AboveMaximum.selector);
-        ext.deploy(pid, UNITS, 1, 1, block.timestamp);
+        ext.deploy(pid, UNITS, 1, 1, block.timestamp, "");
         vm.expectRevert(LiquidityExtension.DeadlinePassed.selector);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp - 1);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp - 1, "");
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         vm.expectRevert(LiquidityExtension.BelowMinimum.selector);
-        ext.withdraw(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.withdraw(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         vm.expectRevert(LiquidityExtension.DeadlinePassed.selector);
-        ext.withdraw(pid, UNITS, 0, 0, block.timestamp - 1);
+        ext.withdraw(pid, UNITS, 0, 0, block.timestamp - 1, "");
         vm.expectRevert(V4LiquidityExtension.UnknownPosition.selector);
-        ext.collect(7);
+        ext.collect(7, "");
         vm.expectRevert(V4LiquidityExtension.ZeroLiquidity.selector);
-        ext.deploy(pid, 0, 1, 1, block.timestamp);
+        ext.deploy(pid, 0, 1, 1, block.timestamp, "");
     }
 
     /// Fees owed to the position offset what a deploy costs, and the bounds see only the
@@ -198,23 +199,23 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     function testBoundsExcludeFees() public {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         uint256 pid = _position(pool);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         _tradeBy(pool, address(coin), 200_000e18);
         _tradeBy(pool, address(backing), 200_000e18);
         uint256 snapshot = vm.snapshotState();
         vm.recordLogs();
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         (uint256 cost0, uint256 cost1) = _deployed();
         (uint256 end0, uint256 end1) = _balances(pool);
         vm.revertToState(snapshot);
         (uint256 start0, uint256 start1) = _balances(pool);
         assertLt(start0 - end0 + start1 - end1, cost0 + cost1, "fees offset the cost");
         vm.expectRevert(LiquidityExtension.AboveMaximum.selector);
-        ext.deploy(pid, UNITS, cost0 - 1, cost1, block.timestamp);
-        ext.deploy(pid, UNITS, cost0, cost1, block.timestamp);
+        ext.deploy(pid, UNITS, cost0 - 1, cost1, block.timestamp, "");
+        ext.deploy(pid, UNITS, cost0, cost1, block.timestamp, "");
         // A withdrawal's minimum is the principal returned, not the fees paid out with it.
         vm.expectRevert(LiquidityExtension.BelowMinimum.selector);
-        ext.withdraw(pid, UNITS, type(uint256).max, 0, block.timestamp);
+        ext.withdraw(pid, UNITS, type(uint256).max, 0, block.timestamp, "");
     }
 
     /// A funded position with fees accrued on both sides by outside trades. The trades
@@ -222,7 +223,7 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     function _earned(PoolKey memory pool) internal returns (uint256 pid) {
         vm.deal(address(ext), 10_000e18);
         pid = _position(pool);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         _tradeBy(pool, Currency.unwrap(pool.currency0), 20_000e18);
         _tradeBy(pool, Currency.unwrap(pool.currency1), 5_000e18);
     }
@@ -235,7 +236,7 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     {
         uint256 snapshot = vm.snapshotState();
         (uint256 before0, uint256 before1) = _balances(pool);
-        ext.collect(pid);
+        ext.collect(pid, "");
         (uint256 after0, uint256 after1) = _balances(pool);
         fees0 = after0 - before0;
         fees1 = after1 - before1;
@@ -267,7 +268,7 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
         uint256 pid = _earned(pool);
         (uint256 before0, uint256 before1) = _balances(pool);
         vm.recordLogs();
-        ext.collect(pid);
+        ext.collect(pid, "");
         (uint256 fees0, uint256 fees1, uint256 count,,) = _reported(bytes32(0));
         (uint256 after0, uint256 after1) = _balances(pool);
         assertEq(count, 1, "one Collected");
@@ -283,7 +284,7 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
         (uint256 owed0, uint256 owed1) = _learnFees(pid, pool);
         (uint256 before0, uint256 before1) = _balances(pool);
         vm.recordLogs();
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         (uint256 fees0, uint256 fees1, uint256 count, uint256 cost0, uint256 cost1) =
             _reported(V4LiquidityExtension.Deployed.selector);
         (uint256 after0, uint256 after1) = _balances(pool);
@@ -301,7 +302,7 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
         (uint256 owed0, uint256 owed1) = _learnFees(pid, pool);
         (uint256 before0, uint256 before1) = _balances(pool);
         vm.recordLogs();
-        ext.withdraw(pid, UNITS, 0, 0, block.timestamp);
+        ext.withdraw(pid, UNITS, 0, 0, block.timestamp, "");
         (uint256 fees0, uint256 fees1, uint256 count, uint256 got0, uint256 got1) =
             _reported(V4LiquidityExtension.Withdrawn.selector);
         (uint256 after0, uint256 after1) = _balances(pool);
@@ -339,12 +340,12 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     function _oneSided(bool inputIsCurrency1) internal {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         uint256 pid = _position(pool);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         address input = Currency.unwrap(inputIsCurrency1 ? pool.currency1 : pool.currency0);
         _tradeBy(pool, input, 20_000e18);
         (uint256 before0, uint256 before1) = _balances(pool);
         vm.recordLogs();
-        ext.collect(pid);
+        ext.collect(pid, "");
         (uint256 fees0, uint256 fees1, uint256 count,,) = _reported(bytes32(0));
         (uint256 after0, uint256 after1) = _balances(pool);
         assertEq(count, 1, "one Collected");
@@ -364,9 +365,9 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
     function testCollectWithNothingAccruedEmitsNoCollected() public {
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         uint256 pid = _position(pool);
-        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp);
+        ext.deploy(pid, UNITS, type(uint256).max, type(uint256).max, block.timestamp, "");
         vm.recordLogs();
-        ext.collect(pid);
+        ext.collect(pid, "");
         (,, uint256 count,,) = _reported(bytes32(0));
         assertEq(count, 0, "no Collected");
     }
@@ -379,31 +380,12 @@ contract V4LiquidityExtensionTest is ExtensionWorld {
         }
     }
 
-    function testConstructorRefusesAHookOfAnotherLiquidity() public {
-        HookStub other = new HookStub(address(coin));
-        vm.expectRevert(LiquidityExtension.InvalidHook.selector);
-        new V4LiquidityExtension(locker, address(other), IMetricFactory(address(metricFactory)));
-    }
-
-    function testRefusesSzrForeignHooksUnregisteredAndBadTicks() public {
+    function testRefusesSzrUnregisteredAndBadTicks() public {
         // An SZR pair belongs to Liquidity.
         PoolKey memory mainKey = locker.key(0);
         _route(mainKey);
         vm.expectRevert(MetricSwapping.InvalidPool.selector);
         ext.addPosition(mainKey, LOWER, UPPER);
-        // A pool on a hook that is not the arbitrage hook.
-        address foreign = address(uint160(0xBEEF << 24 | 1 << 7));
-        PoolKey memory odd = PoolKey(
-            Currency.wrap(address(backing) < address(coin) ? address(backing) : address(coin)),
-            Currency.wrap(address(backing) < address(coin) ? address(coin) : address(backing)),
-            3_000,
-            60,
-            IHooks(foreign)
-        );
-        manager.initialize(odd, uint160(1 << 96));
-        _route(odd);
-        vm.expectRevert(MetricSwapping.InvalidPool.selector);
-        ext.addPosition(odd, LOWER, UPPER);
         // A pool that was never registered.
         PoolKey memory open = _pair(address(backing), address(coin), 100, address(0));
         manager.initialize(open, uint160(1 << 96));

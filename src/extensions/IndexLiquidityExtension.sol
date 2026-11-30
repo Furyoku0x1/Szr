@@ -40,11 +40,10 @@ contract IndexLiquidityExtension is MetricSwapping {
 
     constructor(
         Liquidity liquidity_,
-        address hook_,
         IMetricFactory metricFactory_,
         IndexPositions positions_,
         IndexPoolFactory indexFactory_
-    ) MetricSwapping(liquidity_, hook_, metricFactory_) {
+    ) MetricSwapping(liquidity_, metricFactory_) {
         if (address(positions_) == address(0)) {
             revert ZeroAddress();
         }
@@ -62,6 +61,7 @@ contract IndexLiquidityExtension is MetricSwapping {
         if (msg.sender == address(positions)) return;
         if (msg.sender == weth) return;
         if (msg.sender == address(poolManager)) return;
+        if (isHook[msg.sender]) return;
         revert UnexpectedEther();
     }
 
@@ -75,7 +75,6 @@ contract IndexLiquidityExtension is MetricSwapping {
         uint256 max1,
         uint256 deadline
     ) external nonReentrant onlyManager returns (uint256 id) {
-        _checkHook(key);
         uint256 value = _approveCost(key, tickLower, tickUpper, liquidity);
         id = positions.open{ value: value }(
             key, tickLower, tickUpper, liquidity, max0, max1, deadline
@@ -92,8 +91,6 @@ contract IndexLiquidityExtension is MetricSwapping {
         uint256 deadline
     ) external nonReentrant onlyManager {
         (, PoolKey memory key, int24 tickLower, int24 tickUpper,,,) = positions.position(id);
-        // A position handed to this contract by `transferOwner` could sit on any hook.
-        _checkHook(key);
         uint256 value = _approveCost(key, tickLower, tickUpper, liquidity);
         // Fees the position has earned in ETH come back here as a refund.
         positions.increase{ value: value }(id, liquidity, max0, max1, deadline);
@@ -180,12 +177,13 @@ contract IndexLiquidityExtension is MetricSwapping {
         amount = IndexPool(pool).claim(token);
     }
 
-    /// Protocol funds sit only behind no hook or the arbitrage hook, as in the v4 extension:
-    /// any other hook could refuse a withdrawal.
-    function _checkHook(PoolKey memory key) internal view {
-        if (address(key.hooks) != address(0)) {
-            if (address(key.hooks) != hook) revert InvalidPool();
-        }
+    /// @dev Also protects what this contract holds positions or shares in. `IndexPositions`
+    /// itself refuses return-delta hooks, so no hook check is made here.
+    function _isProtected(address account) internal view override returns (bool) {
+        if (account == address(positions)) return true;
+        if (account == address(indexFactory)) return true;
+        if (indexFactory.isPool(account)) return true;
+        return super._isProtected(account);
     }
 
     function _checkIndexPool(address pool) internal view {

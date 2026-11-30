@@ -28,15 +28,14 @@ contract LiquidityExtensionDonationsTest is MetricExtensionWorld {
     uint256 internal constant GIFT = 1_000e18;
 
     function testADonatedV4PositionIsPaidForByTheDonorAlone() public {
-        V4LiquidityExtension fresh = new V4LiquidityExtension(
-            locker, address(hook), IMetricFactory(address(metricFactory))
-        );
+        V4LiquidityExtension fresh =
+            new V4LiquidityExtension(locker, IMetricFactory(address(metricFactory)));
         PoolKey memory pool = _openPool(address(backing), address(coin), 3_000);
         fresh.registerRoute(pool);
         _give(LiquidityExtension(payable(address(fresh))), coin, GIFT);
         _give(LiquidityExtension(payable(address(fresh))), backing, GIFT);
         uint256 pid = fresh.addPosition(pool, -600, 600);
-        fresh.deploy(pid, 10_000e18, MAX, MAX, block.timestamp);
+        fresh.deploy(pid, 10_000e18, MAX, MAX, block.timestamp, "");
         assertLt(coin.balanceOf(address(fresh)), GIFT, "donated coin deployed");
         assertLt(backing.balanceOf(address(fresh)), GIFT, "donated WETH deployed");
     }
@@ -45,7 +44,7 @@ contract LiquidityExtensionDonationsTest is MetricExtensionWorld {
         MetricLiquidityExtension fresh = MetricLiquidityExtension(
             payable(deployCode(
                     "MetricLiquidityExtension.sol:MetricLiquidityExtension",
-                    abi.encode(locker, address(hook), address(metricFactory))
+                    abi.encode(locker, address(metricFactory))
                 ))
         );
         fresh.addPool(address(pool));

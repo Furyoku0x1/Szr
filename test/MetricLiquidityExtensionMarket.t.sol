@@ -52,21 +52,21 @@ contract VenuePool is SwapPool {
 /// @dev The Metric extension's own arbitrage-hook market.
 contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
     /// The extension opens a market, creates two plain v4 pools in it on the Metric pool's own
-    /// pair through `marketCall` (the Metric pool is not wired in as a venue here), and a swap
+    /// pair through `hookCall` (the Metric pool is not wired in as a venue here), and a swap
     /// by someone else pays the market's profit to the extension.
     function testOwnMarketPaysTheExtension() public {
-        uint256 market = mext.openMarket();
+        uint256 market = _openMarketOf(mext);
         assertEq(hook.market(market).owner, address(mext));
         assertEq(hook.market(market).recipient, address(mext));
         id = market;
         team = address(mext);
         address[] memory chosen = new address[](1);
         chosen[0] = address(usd);
-        mext.marketCall(abi.encodeCall(hook.setTokens, (market, chosen)));
+        _hc(mext, abi.encodeCall(hook.setTokens, (market, chosen)));
         PoolKey memory one = _pair(address(t0), address(t1), 1_000, address(hook));
         PoolKey memory two = _pair(address(t0), address(t1), 200, address(hook));
-        mext.marketCall(abi.encodeCall(hook.createPool, (market, one, uint160(1 << 96))));
-        mext.marketCall(abi.encodeCall(hook.createPool, (market, two, uint160(1 << 96))));
+        _hc(mext, abi.encodeCall(hook.createPool, (market, one, uint160(1 << 96))));
+        _hc(mext, abi.encodeCall(hook.createPool, (market, two, uint160(1 << 96))));
         _provide(one, 1_000_000e18);
         _provide(two, 1_000_000e18);
         _lead(address(usd), address(coin), _list(_id(one), _id(two)));
@@ -75,7 +75,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         _trade(one, address(coin), 50_000e18);
         assertGt(usd.balanceOf(address(mext)), before, "profit paid to the extension");
         vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-        mext.marketCall(abi.encodeCall(hook.setRecipient, (market, alice)));
+        _hc(mext, abi.encodeCall(hook.setRecipient, (market, alice)));
         vm.expectRevert(ArbitrageLogic.NotManager.selector);
         hook.createPool(market, one, uint160(1 << 96));
     }
@@ -88,7 +88,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         mext.registerRoute(route);
         bool zeroForOne = Currency.unwrap(route.currency0) == address(backing);
         (, uint256 got) = mext.swap(
-            route, zeroForOne, 1_000e18, 1, zeroForOne ? FLOOR : CEILING, block.timestamp
+            route, zeroForOne, 1_000e18, 1, zeroForOne ? FLOOR : CEILING, block.timestamp, ""
         );
         assertGt(got, 0, "swapped through the route");
         uint256 cash = core.reserveCash();
@@ -100,7 +100,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         mext.wrap(2e18);
         mext.unwrap(2e18);
         assertEq(address(mext).balance, 2e18, "1:1 round trip");
-        uint256 market = mext.openMarket();
+        uint256 market = _openMarketOf(mext);
         bytes[] memory refused = new bytes[](5);
         refused[0] = abi.encodeCall(hook.setRecipient, (market, alice));
         refused[1] = abi.encodeCall(hook.nominateOwner, (market, alice));
@@ -109,7 +109,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         refused[4] = "";
         for (uint256 index; index < refused.length; index++) {
             vm.expectRevert(LiquidityExtension.ForbiddenCall.selector);
-            mext.marketCall(refused[index]);
+            _hc(mext, refused[index]);
         }
         vm.prank(alice);
         vm.expectRevert(LiquidityExtension.NotManager.selector);
@@ -154,7 +154,8 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         uint256 pool0 = t0.balanceOf(address(metric));
         uint256 pool1 = t1.balanceOf(address(metric));
         vm.recordLogs();
-        (uint256 spent, uint256 got) = mext.swap(key, true, 100e18, 1, FLOOR, block.timestamp);
+        (uint256 spent, uint256 got) =
+            mext.swap(key, true, 100e18, 1, FLOOR, block.timestamp, "");
         assertEq(_swapped(), abi.encode(true, spent, got), "Swapped matches the return");
         assertEq(spent, 100e18, "all of it is spent");
         assertGt(got, 0, "filled");
@@ -171,8 +172,9 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         uint256 usdBefore = usd.balanceOf(address(mext));
         vm.recordLogs();
         bool zeroForOne = Currency.unwrap(key.currency0) == address(usd);
-        (uint256 spent, uint256 got) =
-            mext.swap(key, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp);
+        (uint256 spent, uint256 got) = mext.swap(
+            key, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp, ""
+        );
         assertGt(_cycles(), 0, "the search ran");
         uint256 own = zeroForOne ? usdBefore - spent : usdBefore + got;
         assertGt(usd.balanceOf(address(mext)), own, "the recipient was paid profit");
@@ -187,7 +189,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
     function testLowGasSwapThroughTheVenueHookSkipsTheSearch() public {
         (PoolKey memory key,) = _gapThroughTheVenue();
         bytes memory call =
-            abi.encodeCall(mext.swap, (key, true, 1e18, 0, FLOOR, block.timestamp));
+            abi.encodeCall(mext.swap, (key, true, 1e18, 0, FLOOR, block.timestamp, ""));
         bool settled;
         bool skippedOnly;
         uint256 firstSearch;
@@ -250,12 +252,10 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
             .setTrigger(key, market, address(usd), 12_000_000, true);
         mext.registerRoute(key);
         address usdToken = address(usd);
-        mext.marketCall(abi.encodeCall(hook.setLimits, (market, usdToken, 0, 1e15, 1.0001e18)));
+        _hc(mext, abi.encodeCall(hook.setLimits, (market, usdToken, 0, 1e15, 1.0001e18)));
         _trade(v4, address(coin), 50_000e18);
         uint32 gas = uint32(hook.minimumGasLimit(market));
-        mext.marketCall(
-            abi.encodeCall(hook.setLimits, (market, usdToken, gas, 1e15, 1.0001e18))
-        );
+        _hc(mext, abi.encodeCall(hook.setLimits, (market, usdToken, gas, 1e15, 1.0001e18)));
     }
 
     /// The data of the extension's `Swapped` log: direction, spent, received.
@@ -298,26 +298,22 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
     }
 
     /// Opens the extension's market counting in USD with one v4 pool and the venue, all set
-    /// through `marketCall`.
+    /// through `hookCall`.
     function _openOwnMarket(PoolKey memory venueKey) internal returns (PoolKey memory v4) {
-        uint256 market = mext.openMarket();
+        uint256 market = _openMarketOf(mext);
         address usdToken = address(usd);
         address[] memory chosen = new address[](1);
         chosen[0] = usdToken;
         v4 = _pair(address(t0), address(t1), 1_000, address(hook));
-        mext.marketCall(abi.encodeCall(hook.setTokens, (market, chosen)));
-        mext.marketCall(abi.encodeCall(hook.createPool, (market, v4, uint160(1 << 96))));
+        _hc(mext, abi.encodeCall(hook.setTokens, (market, chosen)));
+        _hc(mext, abi.encodeCall(hook.createPool, (market, v4, uint160(1 << 96))));
         _provide(v4, 1_000_000e18);
-        mext.marketCall(abi.encodeCall(hook.setLimits, (market, usdToken, 0, 1e15, 1.0001e18)));
-        mext.marketCall(abi.encodeCall(hook.addVenue, (market, venueKey)));
+        _hc(mext, abi.encodeCall(hook.setLimits, (market, usdToken, 0, 1e15, 1.0001e18)));
+        _hc(mext, abi.encodeCall(hook.addVenue, (market, venueKey)));
         bytes32[] memory leaders = _list(_id(v4), _id(venueKey));
-        mext.marketCall(
-            abi.encodeCall(hook.setLeaders, (market, usdToken, address(coin), leaders))
-        );
+        _hc(mext, abi.encodeCall(hook.setLeaders, (market, usdToken, address(coin), leaders)));
         uint32 gas = uint32(hook.minimumGasLimit(market));
-        mext.marketCall(
-            abi.encodeCall(hook.setLimits, (market, usdToken, gas, 1e15, 1.0001e18))
-        );
+        _hc(mext, abi.encodeCall(hook.setLimits, (market, usdToken, gas, 1e15, 1.0001e18)));
     }
 
     /// A swap through a hooked route by the extension carries the hook's gas rule: with an
@@ -331,7 +327,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         bool zeroForOne = Currency.unwrap(usdPool.currency0) == address(usd);
         bytes memory call = abi.encodeCall(
             mext.swap,
-            (usdPool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp)
+            (usdPool, zeroForOne, 1e18, 0, zeroForOne ? FLOOR : CEILING, block.timestamp, "")
         );
         uint256 snapshot = vm.snapshotState();
         (bool ok, bytes memory data) = address(mext).call{ gas: 300_000 }(call);
