@@ -145,7 +145,7 @@ contract IndexPoolGapsSharesTest is IndexWorld {
         pool.exit(1e21, _zeros(2), _one(list[0]), FAR);
         uint256 amount = pool.deferred(address(this), list[0]);
         vm.expectEmit(address(pool));
-        emit IndexPool.Claimed(address(this), list[0], amount);
+        emit IndexPool.Claimed(address(this), list[0], address(this), amount);
         pool.claim(list[0]);
     }
 }

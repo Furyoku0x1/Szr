@@ -144,7 +144,9 @@ contract IndexPool is ERC20, ReentrancyGuard {
     event Started(address indexed creator, uint256 shares, uint256[] amounts);
     event Joined(address indexed holder, uint256 shares, uint256[] amounts);
     event Exited(address indexed holder, uint256 shares, uint256[] amounts, uint256 deferMask);
-    event Claimed(address indexed holder, address indexed token, uint256 amount);
+    event Claimed(
+        address indexed holder, address indexed token, address indexed recipient, uint256 amount
+    );
     event Swapped(
         address indexed sender,
         address indexed tokenIn,
@@ -247,7 +249,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         if (shares == 0) revert ZeroAmount();
         if (maxIn.length != tokenList.length) revert LengthMismatch();
         _releaseAll();
-        uint256 supply = totalSupply();
+        uint256 supply = super.totalSupply();
         uint256[] memory amounts = new uint256[](maxIn.length);
         for (uint256 index; index < maxIn.length; index++) {
             uint256 amount = stored[index].fullMulDivUp(shares, supply);
@@ -274,7 +276,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         if (minOut.length != tokenList.length) revert LengthMismatch();
         uint256 mask = _deferMask(deferring);
         _releaseAll();
-        uint256 supply = totalSupply();
+        uint256 supply = super.totalSupply();
         _burn(msg.sender, shares);
         uint256[] memory amounts = new uint256[](minOut.length);
         for (uint256 index; index < minOut.length; index++) {
@@ -295,12 +297,25 @@ contract IndexPool is ERC20, ReentrancyGuard {
 
     /// @notice Pays what an earlier `exit` deferred of `token`.
     function claim(address token) external nonReentrant returns (uint256 amount) {
-        if (!started) revert NotStarted();
-        amount = deferred[msg.sender][token];
-        if (amount == 0) return 0;
-        deferred[msg.sender][token] = 0;
-        token.safeTransfer(msg.sender, amount);
-        emit Claimed(msg.sender, token, amount);
+        return _claim(token, msg.sender);
+    }
+
+    /// @notice Pays the caller's deferred `token` to `recipient`, so an amount the caller
+    /// cannot receive, a blocklisted holder's say, is not stuck for good.
+    function claim(address token, address recipient)
+        external
+        nonReentrant
+        returns (uint256 amount)
+    {
+        if (recipient == address(0)) revert InvalidRecipient();
+        if (recipient == address(this)) revert InvalidRecipient();
+        return _claim(token, recipient);
+    }
+
+    /// @notice Share supply. Refused while the pool is mid-operation, as `balances` is, so
+    /// nothing outside can pair an old supply with balances a call has already moved.
+    function totalSupply() public view override nonReadReentrant returns (uint256) {
+        return super.totalSupply();
     }
 
     /// @notice `exactIn`: `amount` is what is paid and `limit` the least to receive.
@@ -456,6 +471,16 @@ contract IndexPool is ERC20, ReentrancyGuard {
         }
     }
 
+    /// Only the caller's own deferred amount moves, wherever it is sent.
+    function _claim(address token, address recipient) internal returns (uint256 amount) {
+        if (!started) revert NotStarted();
+        amount = deferred[msg.sender][token];
+        if (amount == 0) return 0;
+        deferred[msg.sender][token] = 0;
+        token.safeTransfer(recipient, amount);
+        emit Claimed(msg.sender, token, recipient, amount);
+    }
+
     function _addToken(address token, uint256 weight, address previous) internal {
         if (token == address(0)) revert NativeToken();
         if (token <= previous) revert UnsortedTokens();
@@ -599,8 +624,10 @@ contract IndexPool is ERC20, ReentrancyGuard {
         Level memory level = levels[index];
         uint256 window = _window();
         if (level.window == window) return level;
-        if (level.window + 1 != window) return Level(window, balance, totalSupply(), 0, 0);
-        return Level(window, balance, totalSupply(), level.balance, level.supply);
+        if (level.window + 1 != window) {
+            return Level(window, balance, super.totalSupply(), 0, 0);
+        }
+        return Level(window, balance, super.totalSupply(), level.balance, level.supply);
     }
 
     /// A swap out must leave the balance per share at or above 70% of the lower of this
@@ -622,7 +649,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
         returns (bool)
     {
         return IndexMath.productAtLeast(
-            newBalance * 100, levelSupply, balance * 70, totalSupply()
+            newBalance * 100, levelSupply, balance * 70, super.totalSupply()
         );
     }
 
@@ -741,7 +768,7 @@ contract IndexPool is ERC20, ReentrancyGuard {
     }
 
     function _supply() internal view returns (uint256 supply) {
-        supply = totalSupply();
+        supply = super.totalSupply();
         if (supply == 0) revert NotStarted();
     }
 
