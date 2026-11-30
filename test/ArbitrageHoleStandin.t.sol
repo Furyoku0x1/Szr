@@ -149,7 +149,7 @@ contract ArbitrageHoleStandinTest is HoleWorld {
         // With the market off, so that the hook does not close the gap the swap opens.
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _toEdge(true, true);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         _monotone(false, TickMath.MAX_SQRT_PRICE - 1);
     }
 
@@ -178,7 +178,7 @@ contract ArbitrageHoleStandinTest is HoleWorld {
     /// price ends at NAV.
     function testStandInAgainstCoreBuysBackToNav() public {
         _coreSetup(600);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         vm.recordLogs();
         uint256 earned = hook.arb(_id(focus));
         Vm.Log[] memory logs = vm.getRecordedLogs();

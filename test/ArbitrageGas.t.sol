@@ -30,7 +30,7 @@ contract ArbitrageGasTest is ArbitrageWorld {
         _fakeVenue(21_960, 1e22);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 1e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         vm.recordLogs();
         assertFalse(_swapWithGas(600_000), "too little gas for a hooked swap");
         assertEq(_failures(), 0, "nothing recorded by a failed swap");
@@ -169,9 +169,11 @@ contract ArbitrageGasTest is ArbitrageWorld {
         uint256 snapshot = vm.snapshotState();
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
-        _assertMonotonic("one gap", 1e15, 9_000_000, 100_000);
-        _assertMonotonic("one gap, large swap", 20_000e18, 9_000_000, 100_000);
+        hook.setLimits(1, address(szr), _roomy(), 10e18, 1.0001e18);
+        _assertMonotonic("one gap", 1e15, hook.gasForSwap(1) + 2_500_000, 50_000);
+        _assertMonotonic(
+            "one gap, large swap", 20_000e18, hook.gasForSwap(1) + 500_000, 200_000
+        );
         vm.revertToState(snapshot);
         // Two more pools on the same partner token, so all three are compared directly.
         PoolKey memory low = _addHooked(address(usd), 500);
@@ -179,16 +181,27 @@ contract ArbitrageGasTest is ArbitrageWorld {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(low, address(szr), 150_000e18);
         _trade(high, address(usd), 150_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
-        _assertMonotonic("pools priced apart", 1e15, 9_000_000, 100_000);
-        _assertMonotonic("pools priced apart, large swap", 20_000e18, 9_000_000, 100_000);
+        hook.setLimits(1, address(szr), _roomy(), 10e18, 1.0001e18);
+        _assertMonotonic("pools priced apart", 1e15, hook.gasForSwap(1) + 2_500_000, 50_000);
+        _assertMonotonic(
+            "pools priced apart, large swap", 20_000e18, hook.gasForSwap(1) + 500_000, 200_000
+        );
         vm.revertToState(snapshot);
         _fakeVenue(21_960, 1e22);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
-        _assertMonotonic("unworkable venue beside a real gap", 1e15, 9_000_000, 100_000);
-        _assertMonotonic("unworkable venue, large swap", 20_000e18, 9_000_000, 100_000);
+        hook.setLimits(1, address(szr), _roomy(), 10e18, 1.0001e18);
+        _assertMonotonic(
+            "unworkable venue beside a real gap", 1e15, hook.gasForSwap(1) + 500_000, 200_000
+        );
+        _assertMonotonic(
+            "unworkable venue, large swap", 20_000e18, hook.gasForSwap(1) + 500_000, 200_000
+        );
+    }
+
+    /// An allowance a little above what the market's leaders need.
+    function _roomy() internal view returns (uint32) {
+        return uint32(hook.minimumGasLimit(1) + 1_000_000);
     }
 
     function _assertMonotonic(string memory state, uint256 amount, uint256 top, uint256 stride)
@@ -238,7 +251,7 @@ contract ArbitrageGasTest is ArbitrageWorld {
     /// The stated gas allowance and what a swap that closes a gap costs, which the guarded
     /// takes must leave where it was.
     function testGapClosingSwapGasAndAllowance() public {
-        assertEq(hook.minimumGasLimit(1), 6_660_000, "minimum allowance");
+        assertEq(hook.minimumGasLimit(1), 10_350_000, "minimum allowance");
         uint256 spent = gasleft();
         _trade(usdPool, address(szr), 50_000e18);
         spent -= gasleft();
@@ -254,11 +267,11 @@ contract ArbitrageGasTest is ArbitrageWorld {
         spent -= gasleft();
     }
 
-    /// When the hook's own gas allowance runs out with a cycle still to try, it says so
-    /// instead of going quiet. Here the costly venues (`_costlyLeaders`) rank ahead of the
-    /// real gap, so their failed cycles are tried first and use up the smallest allowance.
-    /// `SearchCutShort` is emitted before anything is earned, and the same swap's second
-    /// search then takes the gap.
+    /// When a search's gas runs out with a cycle still to try, it says so instead of going
+    /// quiet. Here the costly venues (`_costlyLeaders`) rank ahead of the real gap, so
+    /// their failed cycles are tried first and use up what the swap was given. The search
+    /// after the swap is the one cut short, since the search before it must run every
+    /// round, and `SearchCutShort` is emitted before anything is earned.
     function testSearchCutShortIsReported() public {
         _costlyLeaders();
         (uint256 cut, uint256 earnedBefore, uint256 earnedAfter) = _cutShortOnASmallSwap();
@@ -283,7 +296,10 @@ contract ArbitrageGasTest is ArbitrageWorld {
 
     uint256 internal inventoryBefore;
 
-    /// Opens a gap with the market off, then makes a small swap at the smallest allowance.
+    /// Opens a gap with the market off, then makes a small swap with just `gasForSwap`. The
+    /// allowance is no longer what runs out (it covers every round before a swap, so the
+    /// search before the swap cannot be cut short by it); the swap's own gas is, in the
+    /// search after it.
     /// Returns how many `SearchCutShort` events it emitted and how many cycles were earned
     /// before the first of them (all of them if there was none) and after it.
     function _cutShortOnASmallSwap()
@@ -296,10 +312,10 @@ contract ArbitrageGasTest is ArbitrageWorld {
         _declineSizing();
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), uint32(hook.minimumGasLimit(1)), 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 30_000_000, 10e18, 1.0001e18);
         inventoryBefore = core.unreleasedSupply();
         vm.recordLogs();
-        _trade(usdPool, address(szr), 1e15);
+        assertTrue(_sellWithGas(hook.gasForSwap(1), 1e15), "the swap settles");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 index; index < logs.length; index++) {
             bytes32 topic = logs[index].topics[0];
@@ -367,8 +383,8 @@ contract ArbitrageGasTest is ArbitrageWorld {
         _untrack(mainPool);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
-        _assertMonotonic("two hops", 20_000e18, 9_000_000, 100_000);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
+        _assertMonotonic("two hops", 20_000e18, hook.gasForSwap(1) + 2_500_000, 100_000);
     }
 
     /// The same property with liquidity concentrated in narrow ranges around the price, so
@@ -387,7 +403,7 @@ contract ArbitrageGasTest is ArbitrageWorld {
         }
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 80_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         _assertMonotonic("dense ticks", 60_000e18, 12_000_000, 100_000);
     }
 
@@ -432,7 +448,7 @@ contract ArbitrageGasTest is ArbitrageWorld {
         _dustTicks(60);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(mainPool, address(backing), 200_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         _assertMonotonic("littered ticks", 150_000e18, 14_000_000, 100_000);
     }
 
@@ -512,7 +528,7 @@ contract ArbitrageGasTest is ArbitrageWorld {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
         _trade(wethPool, address(backing), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         TwoHopRouter router = new TwoHopRouter(manager);
         usd.approve(address(router), type(uint256).max);
         bytes memory trade =

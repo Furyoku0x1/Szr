@@ -355,10 +355,10 @@ contract ArbitrageEtherTest is EtherWorld {
         _venue(venue);
         _lead(address(usd), address(coin), _list(_id(hooked), _id(venue)));
         _limits(address(usd), 1e15);
-        assertEq(hook.minimumGasLimit(id), 6_660_000, "allowance");
+        assertEq(hook.minimumGasLimit(id), 10_350_000, "allowance");
         assertEq(
             hook.gasForSwap(id),
-            7_080_242,
+            10_948_760,
             "gas for a swap, with the base and the one centre it lists"
         );
         emit log_named_uint("usd market gasForSwap", hook.gasForSwap(id));

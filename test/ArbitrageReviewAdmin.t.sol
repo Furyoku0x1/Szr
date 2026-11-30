@@ -172,7 +172,7 @@ contract ArbitrageReviewCeilingTest is MarketsWorld {
         vm.expectRevert(ArbitrageLogic.InvalidLimit.selector);
         hook.setLimits(plain, tokens[0], minimum, 1e15, 1.0001e18);
         vm.stopPrank();
-        hook.setSwapGasCeiling(40_000_000);
+        hook.setSwapGasCeiling(60_000_000);
         vm.prank(owner);
         hook.setLimits(plain, tokens[0], minimum, 1e15, 1.0001e18);
         assertEq(hook.market(plain).gasLimit, minimum, "accepted at the higher ceiling");

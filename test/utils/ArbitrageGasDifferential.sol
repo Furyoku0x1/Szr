@@ -41,6 +41,8 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     using PoolIdLibrary for PoolKey;
 
     uint256 internal constant FULL = 32_000_000;
+    /// The covered units the hook requires before a swap: `FAILURES_COVERED + 1`.
+    uint256 internal constant REQUIRED = 6;
     uint256 internal constant LEVELS = 20;
     uint256 internal constant K = 2;
     /// The dense sweep's step, and what the swap itself is allowed to cost before the hook's
@@ -52,6 +54,8 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
     bool internal dense;
     /// How far below the bisection's answer `_lowest` walks, in steps of `STEP`.
     uint256 internal lowestWindow = 600_000;
+    /// The dense sweep's step. A world whose probes cost most of a test call's gas widens it.
+    uint256 internal sweepStep = STEP;
 
     /// What one swap at one gas did.
     struct Outcome {
@@ -68,8 +72,8 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         uint256 failedBefore;
         /// Covered units of the search before the swap: cycles, failed cycles and follows.
         uint256 units;
-        /// `units` without a pending follow past the hook's required three: a search that has
-        /// covered three units stops quietly, so a follow after them is not known to have run.
+        /// `units` without a pending follow past the hook's required six: a search that has
+        /// covered six units stops quietly, so a follow after them is not known to have run.
         uint256 covered;
         /// The same count for the search after the swap, which also ends on a pending follow.
         uint256 afterUnits;
@@ -103,9 +107,13 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         /// The full-gas search before the swap used all `MAX_ROUNDS` rounds, so the swapper's
         /// gain partly measures the parity of the cycle count (accepted class E7).
         bool e7;
-        /// The full-gas search before the swap used more than three covered units and the
-        /// lowest-gas one exactly three (accepted class E8).
+        /// The full-gas search before the swap used more than the six required units and the
+        /// lowest-gas one exactly six. It cannot happen now that every round is required; the
+        /// tag stays to show it (class E8, docs/specs/hook-required-all-rounds.md).
         bool e8;
+        /// Covered units before the swap at full gas and at the lowest passing gas.
+        uint256 fullUnits;
+        uint256 lowUnits;
         uint256 low;
         uint256 passes;
         uint256 p1a;
@@ -295,7 +303,7 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
                         if (pending) {
                             out.followed |= 1 << out.units;
                             out.units++;
-                            if (out.covered < 3) out.covered++;
+                            if (out.covered < REQUIRED) out.covered++;
                         }
                         pending = false;
                         filled = true;
@@ -423,7 +431,12 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         report.low = _lowest(swap);
         Outcome memory low = _run(swap, report.low);
         vm.revertToState(world);
-        report.e8 = full.units > 3 && low.covered == 3;
+        // The lowest-gas run stopped at the required count while full gas ran on. A pending
+        // follow past it is counted in `units` but not in `covered`, so equal units are no E8.
+        report.e8 = full.units > REQUIRED && low.covered == REQUIRED;
+        if (low.units >= full.units) report.e8 = false;
+        report.fullUnits = full.units;
+        report.lowUnits = low.units;
         report.passes = 1;
         _p1a(full, low, report);
         _p1b(swap, full, low, minimum, report);
@@ -467,14 +480,14 @@ abstract contract ArbitrageGasDifferential is ArbitrageFuzzWorld {
         }
         if (!dense) return;
         uint256 top = report.low + 600_000;
-        for (uint256 gas = report.low + STEP; gas <= top; gas += STEP) {
+        for (uint256 gas = report.low + sweepStep; gas <= top; gas += sweepStep) {
             _check(swap, gas, full, world, report);
         }
         uint256 reserve = hook.gasForSwap(swap.market);
         uint256 from = reserve > 300_000 ? reserve - 300_000 : 0;
         // What the first range covered is not run twice.
-        if (from <= top) from = top + STEP;
-        for (uint256 gas = from; gas <= reserve + 600_000; gas += STEP) {
+        if (from <= top) from = top + sweepStep;
+        for (uint256 gas = from; gas <= reserve + 600_000; gas += sweepStep) {
             _check(swap, gas, full, world, report);
         }
     }

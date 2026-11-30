@@ -23,7 +23,7 @@ contract ArbitrageManyKillsTest is HoleWorld {
             pool, IPoolManager.ModifyLiquidityParams(floor - 600, floor, 1e24, 0), ""
         );
         _untrack(usdPool);
-        hook.setLimits(1, address(szr), 8_000_000, 6e19, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 6e19, 1.0001e18);
     }
 
     /// Y02: a book's cycle that fails counts as one failure of the shared rule, and the search

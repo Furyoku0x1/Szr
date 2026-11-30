@@ -149,10 +149,10 @@ contract ArbitrageLivePricersListTest is MarketsWorld {
         (, uint256 high) = probe.floorsBoth(id, 4, false);
         assertEq(high - low, 3 * step, "three asks after a cycle");
         // The floor of the search before a swap holds two of those, and the allowance holds
-        // the failed cycles it must absorb on top of that, with the one wrapped pool asked
+        // the five failed cycles it must absorb on top of that, with the one wrapped pool asked
         // while reading the venues each time.
         assertEq(
-            hook.minimumGasLimit(id) - limit, (2 * 3 + 1 + 1 + 2 * 3) * step, "the allowance"
+            hook.minimumGasLimit(id) - limit, (5 * 3 + 1 + 1 + 2 * 3) * step, "the allowance"
         );
     }
 

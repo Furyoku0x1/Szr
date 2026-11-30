@@ -96,7 +96,7 @@ contract HookAuthorityTest is MarketsWorld, AuthoritySetup {
         ConfigureArbitrageHook.Config memory plan;
         plan.hook = hook;
         plan.treasury = protocol;
-        plan.swapGasCeiling = 12_000_000;
+        plan.swapGasCeiling = 20_000_000;
         new ConfigureArbitrageHook().run(plan);
     }
 
@@ -277,7 +277,7 @@ contract HookAuthorityTest is MarketsWorld, AuthoritySetup {
         assertEq(hook.shareRecipient(address(backing)), protocol, "WETH to the treasury");
         assertEq(hook.shareRecipient(address(0)), protocol, "ETH to the treasury");
         assertEq(hook.market(1).gasLimit, 0, "SZR's market is off");
-        assertEq(hook.swapGasCeiling(), 12_000_000, "the ceiling");
+        assertEq(hook.swapGasCeiling(), 20_000_000, "the ceiling");
         // A second run changes nothing: no setting is written.
         vm.recordLogs();
         _configure();

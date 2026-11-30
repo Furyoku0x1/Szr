@@ -42,7 +42,7 @@ contract ArbitrageRoutersTest is ArbitrageWorld {
     function testRouterThatPaysFirstIsCreditedAndTheGapStillCloses() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         PayFirstRouter router = new PayFirstRouter(manager);
         szr.approve(address(router), type(uint256).max);
         uint256 inventory = core.unreleasedSupply();
@@ -59,7 +59,7 @@ contract ArbitrageRoutersTest is ArbitrageWorld {
     function testRouterThatPaysInTwoPartsStillSettles() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         TopUpRouter router = new TopUpRouter(manager);
         szr.approve(address(router), type(uint256).max);
         uint256 inventory = core.unreleasedSupply();
@@ -76,7 +76,7 @@ contract ArbitrageRoutersTest is ArbitrageWorld {
     function testRouterThatSyncsEarlyAndPaysLateStillSettles() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         SyncEarlyRouter router = new SyncEarlyRouter(manager);
         szr.approve(address(router), type(uint256).max);
         uint256 inventory = core.unreleasedSupply();
@@ -153,7 +153,7 @@ contract ArbitrageRoutersTest is ArbitrageWorld {
     function testPaymentFromSomeoneOtherThanTheSwapperRevertsCleanly() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         SplitPayer payer = new SplitPayer(manager, swapper);
         szr.transfer(address(payer), 2_000e18);
         uint256 inventory = core.unreleasedSupply();
@@ -171,7 +171,7 @@ contract ArbitrageRoutersTest is ArbitrageWorld {
     function testArbRefusesACallerWithAPaymentWaiting() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         SplitPayer payer = new SplitPayer(manager, swapper);
         szr.transfer(address(payer), 2_000e18);
         vm.expectRevert(ArbitrageLogic.Busy.selector);

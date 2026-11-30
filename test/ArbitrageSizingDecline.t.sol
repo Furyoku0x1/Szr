@@ -65,6 +65,8 @@ contract ArbitrageSizingDeclineTest is SizingWorld {
     /// pricers use, so the first try keeps a full share.
     function testWalkGasIsCappedAtHalfTheBudget() public {
         PoolKey memory venue = _wrappedVenue(75_000);
+        // Six covered units at this pricer gas pass the default 30M ceiling.
+        hook.setSwapGasCeiling(type(uint256).max);
         hook.setPricerGas(1, 1_020_000);
         ArbitrageProbe probe = _probeInHook();
         (uint256 gas,, uint256 plan) = probe.sizingLimits();

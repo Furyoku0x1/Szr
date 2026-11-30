@@ -61,8 +61,8 @@ contract OpenArbitrageMarket is Script {
     }
 
     /// What a market that is on is raised to before its leaders change, enough for two full
-    /// tokens (12.56M). A larger set needs `MARKET_GAS_LIMIT` to say so.
-    uint32 internal constant CEILING = 13_000_000;
+    /// tokens (18.65M). A larger set needs `MARKET_GAS_LIMIT` to say so.
+    uint32 internal constant CEILING = 19_000_000;
 
     error MissingHook();
     error MismatchedLists();

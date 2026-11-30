@@ -161,7 +161,7 @@ contract ArbitrageMarketsTest is MarketsWorld {
     function testMarketsAreSearchedApart() public virtual {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         // An open gap in SZR's market is left exactly as it is by the other market's swap.
         uint256 gap = _price(usdPool);
         uint256 inventory = core.unreleasedSupply();

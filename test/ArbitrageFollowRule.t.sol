@@ -97,11 +97,10 @@ contract ArbitrageFollowRuleTest is ArbitrageWorld {
         vm.revertToState(snapshot);
     }
 
-    /// Cycle, empty round, follow: the follow is one of the three covered units, so a swap
-    /// that settles before the swap has run the first cycle and the one after the follow, not
-    /// just the first. Full gas runs a third as well. With the empty round ending the rule
-    /// instead, the lowest gas that settles stops after the first cycle, with the gap left to
-    /// the swapper.
+    /// Cycle, empty round, follow: the follow is one of the six covered units, so a swap
+    /// that settles before the swap has run every cycle full gas runs (three here), not
+    /// just the first. With the empty round ending the rule instead, the lowest gas that
+    /// settles stops after the first cycle, with the gap left to the swapper.
     function testFollowAfterAnEmptyRoundIsCovered() public {
         _stage();
         (bool ok, uint256 ample,) = _run(30_000_000);
@@ -117,7 +116,7 @@ contract ArbitrageFollowRuleTest is ArbitrageWorld {
         }
         (bool settled, uint256 before,) = _run(high);
         assertTrue(settled, "the lowest gas settles");
-        assertEq(before, 2, "after the cycle and the one past the follow");
+        assertEq(before, ample, "the lowest gas runs what full gas runs");
         (settled,,) = _run(low);
         assertFalse(settled, "less gas fails");
     }

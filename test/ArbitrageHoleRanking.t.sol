@@ -35,7 +35,7 @@ contract ArbitrageHoleRankingTest is HoleWorld {
     /// a deep one's meets against 2%.
     function _gate() internal {
         _untrack(usdPool);
-        hook.setLimits(1, address(szr), 8_000_000, 6e19, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 6e19, 1.0001e18);
     }
 
     function testAThinStartPoolMakesAStandIn() public {

@@ -13,7 +13,7 @@ abstract contract SearchManyPart is ArbitrageLogic {
 
     /// @dev One search over several books, each counting profit in its own token. Every
     /// rule of `_search` holds across them as one: one allowance, one floor, and before a
-    /// swap closing a gap is required until three cycles of any kind, or follows after an
+    /// swap closing a gap is required until six cycles of any kind, or follows after an
     /// empty round, have run across all books; after a swap until a cycle in any token has
     /// worked in full. Each round takes the widest gap of any book: gaps are
     /// shares, so they compare across tokens, while profits would need a price between

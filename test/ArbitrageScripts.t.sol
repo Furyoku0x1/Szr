@@ -74,7 +74,7 @@ contract ArbitrageScriptsTest is ArbitrageWorld {
         ConfigureArbitrageHook setup = new ConfigureArbitrageHook();
         ConfigureArbitrageHook.Config memory plan;
         plan.hook = hook;
-        plan.gasLimit = 9_000_000;
+        plan.gasLimit = 12_000_000;
         plan.connectors = new PoolKey[](1);
         plan.connectors[0] = route;
         plan.positions = new uint256[](3);
@@ -85,7 +85,7 @@ contract ArbitrageScriptsTest is ArbitrageWorld {
         plan.groups[0].positions = new uint256[](1);
         plan.groups[0].positions[0] = id;
         setup.run(plan);
-        assertEq(hook.market(1).gasLimit, 9_000_000);
+        assertEq(hook.market(1).gasLimit, 12_000_000);
         assertEq(hook.market(1).poolCount, 3);
         assertEq(hook.partnerOf(_id(locker.key(id))), address(eur));
         assertEq(

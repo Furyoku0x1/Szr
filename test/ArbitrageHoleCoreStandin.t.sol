@@ -18,7 +18,7 @@ contract ArbitrageHoleCoreStandinTest is HoleWorld {
             _position(navTick + 600, navTick + 6_000, 1e15);
             _position(navTick - 6_000, navTick + 600, BIG);
         }
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         // A tiny purchase of SZR, toward NAV.
         _swapTo(!szr0, -1e9, szr0 ? type(uint160).max / 2 : 4295128740);

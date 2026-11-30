@@ -309,6 +309,9 @@ contract ArbitrageLivePricersTest is MarketsWorld {
     /// Swaps with ever more gas, from far too little: a short one must fail, never fill
     /// with the gap open, and once one fills more gas must keep filling it.
     function _scanStarved(address pricer, uint32 allowance) internal {
+        // Six covered units with a pricer asking for a million gas need more than the
+        // default 30M ceiling; the world is unwrapped from it here.
+        hook.setSwapGasCeiling(type(uint256).max);
         _use(pricer);
         _allow(allowance);
         _openGap();

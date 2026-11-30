@@ -196,8 +196,8 @@ abstract contract SizingWorld is WrapWorld {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    /// The most gas a search is given, as at launch (the hook's own default).
-    uint32 internal constant SEARCH_GAS = 8_000_000;
+    /// The gas allowance these tests give a search, above the six-unit minimum.
+    uint32 internal constant SEARCH_GAS = 11_000_000;
     /// Small enough that every profitable cycle counts, so sizing is what is measured.
     uint128 internal constant MIN_PROFIT = 1e15;
     uint64 internal constant EDGE = 1.0001e18;

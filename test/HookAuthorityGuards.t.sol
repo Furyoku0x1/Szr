@@ -38,7 +38,7 @@ contract HookAuthorityGuardsTest is MarketsWorld, AuthoritySetup {
         ConfigureArbitrageHook.Config memory plan;
         plan.hook = hook;
         plan.treasury = protocol;
-        plan.swapGasCeiling = 12_000_000;
+        plan.swapGasCeiling = 20_000_000;
         new ConfigureArbitrageHook().run(plan);
     }
 

@@ -24,7 +24,7 @@ contract ArbitrageTokenOrderTest is ArbitrageWorld {
     function _openGap(PoolKey memory pool, address input, uint256 amount) internal {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(pool, input, amount);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
     }
 
     function testTheWorldPutsSzrFirst() public view {

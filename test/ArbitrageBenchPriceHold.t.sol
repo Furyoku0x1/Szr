@@ -70,7 +70,7 @@ contract ArbitrageBenchPriceHoldTest is ArbitrageHoleAheadBase {
         _seedBench();
         hook.setLimits(1, address(szr), 0, 10e18, 1.0001e18);
         _swapTo(false, -1e9, TickMath.getSqrtPriceAtTick(centre + 120));
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         vm.recordLogs();
         hook.arb(_id(focus));
         assertEq(_count(ArbitrageLogic.CycleFailed.selector), 1, "offered again at a new price");

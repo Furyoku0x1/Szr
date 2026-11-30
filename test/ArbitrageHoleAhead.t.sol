@@ -87,11 +87,11 @@ contract ArbitrageHoleAheadTest is ArbitrageHoleAheadBase {
     function testCoreMarginalGapNeedsNoStandInGas() public {
         _coreSetup(20);
         bool zeroForOne = Currency.unwrap(focus.currency0) != address(szr);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         uint256 start = vm.snapshotState();
         assertEq(hook.arb(_id(focus)), 0, "arb earns nothing");
         vm.revertToState(start);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.05e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.05e18);
         uint256 floor = _lowest(zeroForOne, -1e12);
         vm.revertToState(start);
         assertLe(_lowest(zeroForOne, -1e12), floor + 100_000, "before");
@@ -108,7 +108,7 @@ contract ArbitrageHoleAheadTest is ArbitrageHoleAheadBase {
         _build(0);
         _unposition(centre - WIDTH, centre + WIDTH, BIG - BIG / 50);
         uint256 start = vm.snapshotState();
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.05e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.05e18);
         uint256 floor = _lowest(true, amount);
         vm.revertToState(start);
         assertTrue(_swap(true, amount, 20_000_000), "the swap passes");
@@ -234,11 +234,11 @@ contract ArbitrageHoleAheadTest is ArbitrageHoleAheadBase {
     function testAFarRangePastNavMakesNoStandIn() public {
         (int24 navTick, bool szr0) = _coreSetup(20);
         bool zeroForOne = Currency.unwrap(focus.currency0) != address(szr);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         if (szr0) _position(navTick + 2_400, navTick + 3_000, 20 * BIG);
         else _position(navTick - 3_000, navTick - 2_400, 20 * BIG);
         uint256 start = vm.snapshotState();
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.05e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.05e18);
         uint256 floor = _lowest(zeroForOne, -1e12);
         vm.revertToState(start);
         assertLe(_lowest(zeroForOne, -1e12), floor + 100_000, "before");
@@ -425,7 +425,7 @@ contract ArbitrageHoleReserveTest is ArbitrageHoleAheadBase {
         _unposition(centre - WIDTH, centre + WIDTH, BIG - BIG / 100);
         _position(centre - WIDTH - 1_200, centre - WIDTH, 20 * BIG);
         _position(centre + WIDTH, centre + WIDTH + 1_200, 20 * BIG);
-        hook.setLimits(1, address(szr), 8_000_000, 1e20, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 1e20, 1.0001e18);
         ids = new bytes32[](VENUES);
         for (uint256 index; index < VENUES; index++) {
             int24 away = int24(int256(700 + 100 * index));

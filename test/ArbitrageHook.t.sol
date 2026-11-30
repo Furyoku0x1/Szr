@@ -55,7 +55,7 @@ contract ArbitrageHookTest is ArbitrageWorld {
         PoolKey memory pool = _addHooked(address(backing), 500);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(pool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 0, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 0, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         bool zeroForOne = Currency.unwrap(pool.currency0) == address(backing);
         uint256 held = locker.heldPrincipal(address(backing));
@@ -97,7 +97,7 @@ contract ArbitrageHookTest is ArbitrageWorld {
 
     /// The triggering swap must go through whatever happens to the backrun.
     function testSwapSucceedsWhenTheBackrunCannotProfit() public {
-        hook.setLimits(1, address(szr), 8_000_000, type(uint128).max, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, type(uint128).max, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         uint256 received = usd.balanceOf(address(this));
         _trade(usdPool, address(szr), 50_000e18);
@@ -121,7 +121,7 @@ contract ArbitrageHookTest is ArbitrageWorld {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         vm.stopPrank();
         vm.expectRevert(ArbitrageLogic.InvalidLimit.selector);
-        hook.setLimits(1, address(szr), 8_000_000, 0, 0.99e18);
+        hook.setLimits(1, address(szr), 11_000_000, 0, 0.99e18);
         uint32 tooLittle = uint32(hook.minimumGasLimit(1) - 1);
         vm.expectRevert(ArbitrageLogic.InvalidLimit.selector);
         hook.setLimits(1, address(szr), tooLittle, 0, 1.0001e18);
@@ -197,7 +197,7 @@ contract ArbitrageHookTest is ArbitrageWorld {
         PoolKey memory third = _addHooked(address(backing), 500);
         _trade(third, address(szr), 1e15);
         assertEq(hook.arb(_id(third)), 0, "third pool aligned");
-        hook.setLimits(1, address(szr), 8_000_000, 0, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 0, 1.0001e18);
         vm.recordLogs();
         _trade(usdPool, address(szr), 200_000e18);
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -210,16 +210,17 @@ contract ArbitrageHookTest is ArbitrageWorld {
         _assertHookEmpty();
     }
 
-    /// A swap sent with too little gas for any backrun fails as a whole. With enough for
-    /// some cycles but not all, the ones completed are kept.
-    function testShortGasKeepsCompletedCycles() public {
+    /// A swap sent with too little gas for any backrun fails as a whole. Before a swap
+    /// every round is required, so there is no gas at which only some of the cycles run
+    /// and the swap still goes through: what passes keeps what full gas keeps.
+    function testLowestPassingGasKeepsWhatFullGasKeeps() public {
         // Two more pools on the same partner token, so all three are compared directly.
         PoolKey memory low = _addHooked(address(usd), 500);
         PoolKey memory high = _addHooked(address(usd), 100);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(low, address(szr), 150_000e18);
         _trade(high, address(usd), 150_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 0, 1.0001e18);
+        hook.setLimits(1, address(szr), uint32(hook.minimumGasLimit(1)), 0, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         uint256 snapshot = vm.snapshotState();
         assertFalse(_tradeWithGas(SHORT_GAS), "too little for any cycle");
@@ -227,17 +228,34 @@ contract ArbitrageHookTest is ArbitrageWorld {
         assertTrue(_tradeWithGas(9_000_000), "full run");
         uint256 full = core.unreleasedSupply() - inventory;
         vm.revertToState(snapshot);
-        assertTrue(_tradeWithGas(PARTIAL_GAS), "partial run");
+        assertFalse(_tradeWithGas(PARTIAL_GAS - 250_000), "just under the lowest fails");
+        assertTrue(_tradeWithGas(PARTIAL_GAS), "the lowest passing run");
         uint256 kept = core.unreleasedSupply() - inventory;
         assertGt(kept, 0, "completed cycles kept");
-        assertLt(kept, full, "not every cycle fitted");
+        assertEq(kept, full, "every round ran, as at full gas");
+    }
+
+    /// A freshly deployed hook takes leaders on market 1 with no `setLimits` call first, so
+    /// `ConfigureArbitrageHook` works with `HOOK_GAS_LIMIT` unset. At the old 8M default the
+    /// six covered units before a swap do not fit and `setLeaders` reverts.
+    function testDeployedDefaultTakesLeadersWithoutSetLimits() public {
+        assertEq(hook.market(1).gasLimit, 12_000_000, "the deploy default");
+        PoolKey memory low = _addHooked(address(usd), 500);
+        PoolKey memory high = _addHooked(address(usd), 100);
+        bytes32[] memory leaders = new bytes32[](3);
+        leaders[0] = _id(usdPool);
+        leaders[1] = _id(low);
+        leaders[2] = _id(high);
+        hook.setLeaders(1, address(szr), address(usd), leaders);
+        assertEq(hook.leadersOf(1, address(szr), address(usd)).length, 3, "leaders set");
+        assertLe(hook.minimumGasLimit(1), 12_000_000, "and the default still covers them");
     }
 
     uint256 internal constant SHORT_GAS = 300_000;
 
-    // Gas for three cycles, fewer than the full run makes: before a swap every cycle counts
-    // toward the rule, so one cycle's worth (4.7M, as it used to be) now fails.
-    uint256 internal constant PARTIAL_GAS = 5_300_000;
+    // The least gas that passes in this world, found by a scan in steps of 250,000. Before a
+    // swap every round must run, so a swap with less (as it used to pass at 5.3M) fails.
+    uint256 internal constant PARTIAL_GAS = 5_750_000;
 
     /// The pool manager wraps a hook's error, so look for its selector inside the data.
     function _shortGasError() internal returns (bool found) {

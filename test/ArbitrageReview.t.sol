@@ -127,7 +127,7 @@ contract ArbitrageReviewTest is ArbitrageWorld {
         PoolKey memory fake = _fakeVenue(21_960, 1e22);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(mainPool, address(backing), 600_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         vm.recordLogs();
         hook.arb(_id(usdPool));

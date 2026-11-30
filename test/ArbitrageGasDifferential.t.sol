@@ -131,11 +131,13 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
             if (!adv) {
                 assertEq(totals.p1a + totals.p2, 0, "P1a or P2 fails in a realistic world");
                 assertEq(totals.p1bUntagged, 0, "P1b fails in a realistic well-funded world");
+                assertEq(totals.p1bE7, 0, "P1b in a six-round world: lowest equals full");
+                assertEq(totals.p1bE8, 0, "E8 is gone: every round before a swap is required");
             }
         }
     }
 
-    /// Realistic, well-funded: P1a, P2 and P1b are asserted (E7 and E8 worlds apart).
+    /// Realistic, well-funded: P1a, P2 and P1b are asserted (E7 worlds apart; E8 is gone).
     function testRealisticWellFunded() public {
         _loop(false, true, 4);
     }
@@ -195,8 +197,8 @@ contract ArbitrageGasDifferentialTest is ArbitrageGasDifferential {
         dense = true;
         Report memory report = _world(seed, adv, real);
         assertEq(report.p1a + report.p2, 0, report.text);
-        if (!report.e7) {
-            if (!report.e8) assertEq(report.p1b, 0, report.text);
-        }
+        assertFalse(report.e8, "E8 is gone: every round before a swap is required");
+        assertEq(report.p1b, 0, report.text);
+        assertEq(report.lowUnits, report.fullUnits, "the lowest gas runs every round");
     }
 }

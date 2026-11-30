@@ -458,16 +458,16 @@ contract ArbitrageWrappedDrainTest is WrapWorld {
 /// no gap do not change.
 contract ArbitrageWrappedDrainGasTest is WrapWorld {
     function testPlainMarketGasIsUnchanged() public {
-        assertEq(hook.minimumGasLimit(1), 6_660_000, "minimum allowance");
+        assertEq(hook.minimumGasLimit(1), 10_350_000, "minimum allowance");
         PoolKey memory hooked = _make(address(usd), address(coin), 3_000, address(hook));
         PoolKey memory venue = _make(address(usd), address(coin), 500, address(0));
         _venue(venue);
         _lead(address(usd), address(coin), _list(_id(hooked), _id(venue)));
         _limits(address(usd), 1e15);
-        assertEq(hook.minimumGasLimit(id), 6_660_000, "allowance");
+        assertEq(hook.minimumGasLimit(id), 10_350_000, "allowance");
         assertEq(
             hook.gasForSwap(id),
-            7_080_242,
+            10_948_760,
             "gas for a swap, with the base and the one centre it lists"
         );
         _in(hooked, address(usd), 1e18);

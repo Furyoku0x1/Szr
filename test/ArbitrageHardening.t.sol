@@ -159,7 +159,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
     /// pair aside. With the floor set just above what a small cycle returns, that cycle is
     /// not tried at all, and a much wider gap between the same two pools is still taken.
     function testMarginalCycleIsNotTried() public {
-        hook.setLimits(1, address(szr), 8_000_000, 0, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 0, 1.0001e18);
         _trade(usdPool, address(szr), 1e15);
         uint256 snapshot = vm.snapshotState();
         uint256 inventory = core.unreleasedSupply();
@@ -167,7 +167,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
         uint256 small = core.unreleasedSupply() - inventory;
         assertGt(small, 0, "small cycle earns something");
         vm.revertToState(snapshot);
-        hook.setLimits(1, address(szr), 8_000_000, uint128(small + 1), 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, uint128(small + 1), 1.0001e18);
         vm.recordLogs();
         inventory = core.unreleasedSupply();
         _trade(usdPool, address(szr), 3_000e18);
@@ -178,7 +178,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
             0,
             "not set aside"
         );
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
         assertGt(core.unreleasedSupply() - inventory, small * 10, "real gap still taken");
     }
@@ -232,7 +232,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
             ),
             ""
         );
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         uint256 inventory = core.unreleasedSupply();
         vm.recordLogs();
         hook.arb(_id(usdPool));
@@ -267,7 +267,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
     function testCoreRefusingTheDonationUndoesTheSearch() public {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         vm.mockCallRevert(
             address(core), abi.encodeWithSelector(core.donateSzr.selector), "closed"
         );
@@ -370,7 +370,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(usdPool, address(szr), 50_000e18);
         (uint160 stale,,,) = manager.getSlot0(usdPool.toId());
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         // A purchase of SZR moves the price the same way the hook's own purchase does.
         bool zeroForOne = Currency.unwrap(usdPool.currency0) == address(usd);
         uint160 limit = zeroForOne ? stale - stale / 200 : stale + stale / 200;
@@ -386,7 +386,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
         uint256 inventory = core.unreleasedSupply();
         assertEq(hook.arb(_id(usdPool)), 0);
         assertEq(core.unreleasedSupply(), inventory, "nothing retired");
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         assertGt(hook.arb(_id(usdPool)), 0, "back on");
     }
 
@@ -394,8 +394,8 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
     /// without saying so, so it is refused.
     function testMinimumEdgeAboveTheWidestGapIsRefused() public {
         vm.expectRevert(ArbitrageLogic.InvalidLimit.selector);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 4e18 + 1);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 4e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 4e18 + 1);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 4e18);
     }
 
     /// The size of a cycle is estimated from liquidity in range at the current price.
@@ -419,7 +419,7 @@ contract ArbitrageHardeningTest is ArbitrageWorld {
             settings,
             ""
         );
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         // The hook buys SZR here, which moves the price up when SZR is the first token
         // and down when it is the second. The wall is the tick range it would enter.
         provider.modifyLiquidity(

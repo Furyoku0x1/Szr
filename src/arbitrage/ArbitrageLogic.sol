@@ -134,10 +134,11 @@ abstract contract ArbitrageLogic {
     uint256 internal constant SWAP_GAS = 800_000;
     /// @dev How many failed cycles the search before a swap is given the gas to get past
     /// while it still has no profit. `_required` keeps closing a gap required through one
-    /// more try than this (three in all), so that a swap with a gap open and too little gas
-    /// for that fails. If one failing cycle were enough to end it, anyone able to stage one
-    /// could make the search stand aside and take the gap it was about to close.
-    uint256 internal constant FAILURES_COVERED = 2;
+    /// more try than this (six in all, every round up to `MAX_ROUNDS`), so that a swap
+    /// sent with the lowest passing gas cannot skip a round that full gas would have run.
+    /// If one failing cycle were enough to end it, anyone able to stage one could make the
+    /// search stand aside and take the gap it was about to close.
+    uint256 internal constant FAILURES_COVERED = 5;
     /// @dev What the worst failed cycle costs beyond its plan: the sync slot, the cold reads of
     /// its legs, the bench and the tries' own bookkeeping. Measured at about 65k.
     uint256 internal constant OVERHEAD_GAS = 70_000;
@@ -651,7 +652,7 @@ abstract contract ArbitrageLogic {
         // prices. The edge default is about 0.02% of price beyond fees; smaller gaps cost
         // more gas than they return.
         Settings storage own = markets[SZR_MARKET];
-        own.gasLimit = 8_000_000;
+        own.gasLimit = 12_000_000;
         own.edge = uint56(1.0001e18 / EDGE_UNIT);
         minimumProfit[SZR_MARKET][token] = 10e18;
         // Sized for Robinhood Chain's 32M cap, with room for the router and for a swap that
@@ -1437,7 +1438,7 @@ abstract contract ArbitrageLogic {
         }
         run.profits[pick] += gained;
         run.earned = true;
-        // Before a swap, three cycles of any kind across all books end the rule for all of
+        // Before a swap, six cycles of any kind across all books end the rule for all of
         // them. After it, one full cycle does.
         if (run.before) run.failures++;
         else run.failures = piece ? run.failures + 1 : FAILURES_COVERED + 1;
@@ -1516,9 +1517,9 @@ abstract contract ArbitrageLogic {
     /// something it only goes on while enough gas would be left for the swap and for the
     /// search after it, so that giving a swap more gas can never make it fail. That holds
     /// for one hooked swap, not for a transaction of several, and for ordinary pools. Until
-    /// a cycle has worked in full after the swap, or three cycles or follows have run
+    /// a cycle has worked in full after the swap, or six cycles or follows have run
     /// before it, every stop for gas fails the swap instead (`_required`). An empty round
-    /// that leads to a follow counts as one of the three, so the follow's read is covered.
+    /// that leads to a follow counts as one of the six, so the follow's read is covered.
     /// @dev `payer` is whoever is swapping (zero for `arb` and `sweep`). If they have marked
     /// a token as synced with the pool manager, that is dealt with before the first cycle;
     /// see `_release`.
@@ -1747,8 +1748,8 @@ abstract contract ArbitrageLogic {
 
     /// @dev The search before a swap must get past `FAILURES_COVERED` cycles of any kind,
     /// failed, partial or full, since the swapper would gain from it standing aside and
-    /// chooses the gas: up to three are required. An empty round that leads to a follow
-    /// counts as one of them. The search after a swap only has to make its first attempt,
+    /// chooses the gas: up to six, every round, are required. An empty round that leads to a
+    /// follow counts as one of them. The search after a swap only has to make its first attempt,
     /// and a full cycle ends it; gas for more is not reserved, and requiring it could make
     /// more gas fail where less succeeded.
     function _required(uint256 failures, bool before) internal pure returns (bool) {

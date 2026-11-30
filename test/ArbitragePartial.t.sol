@@ -247,9 +247,10 @@ contract ArbitragePartialTest is PartialWorld {
         assertGt(settled, 3, "and the rest settle");
     }
 
-    /// The same world with no dust: the first cycle is full, but before a swap it no longer ends
-    /// the rule, so the swap needs gas for three cycles of any kind. Below that it fails; from
-    /// the lowest gas that settles up, every row gives the swapper what ample gas does.
+    /// The same world with no dust: the first cycle is full, but before a swap it does not end
+    /// the rule, so the swap needs gas for every round (six covered units). Below that it
+    /// fails; from the lowest gas that settles up, every row gives the swapper what ample gas
+    /// does.
     function testWithoutDustAFullCycleNoLongerEndsTheRule() public {
         _stage(0, 8_000_000, 400_000);
         Outcome memory ample = _swap(30_000_000);
@@ -268,29 +269,30 @@ contract ArbitragePartialTest is PartialWorld {
         }
     }
 
-    /// A gap too wide for three cycles: the rule ends after the third partial cycle, and a
-    /// swap whose gas runs short there settles with the gap still open. With gas for two it
-    /// reverts. This is the bound the design accepts. The boundary is found, not named.
-    function testRuleEndsAfterThreePartialCycles() public {
-        _stage(150, 8_000_000, 1_600_000);
+    /// A gap too wide for six cycles: the rule ends with the search, after the sixth partial
+    /// cycle, at `MAX_ROUNDS`, and what is left is the gap full gas leaves too. With gas for
+    /// five a swap reverts; the lowest gas that settles gives what ample gas does. The
+    /// boundary is found, not named.
+    function testRuleEndsAfterSixPartialCycles() public {
+        _stage(150, 8_000_000, 6_400_000);
         Outcome memory ample = _swap(30_000_000);
         assertTrue(ample.ok, "ample gas settles");
+        assertEq(ample.arbBefore, 6, "ample gas also stops at six cycles");
         assertTrue(_failedBefore(_swap(5_000_000)), "gas for one cycle fails");
-        uint256 lowest = _lowest(5_000_000, 6_500_000);
-        assertTrue(_failedBefore(_swap(lowest - 100_000)), "gas for two cycles fails");
+        uint256 lowest = _lowest(5_000_000, hook.gasForSwap(1));
+        assertTrue(_failedBefore(_swap(lowest - 100_000)), "gas for five cycles fails");
         uint256[3] memory rows = [lowest, lowest + 100_000, lowest + 300_000];
         for (uint256 i; i < rows.length; i++) {
             Outcome memory out = _swap(rows[i]);
-            assertTrue(out.ok, "gas for three cycles settles");
-            assertEq(out.arbBefore, 3, "after three partial cycles");
-            assertGt(out.received, ample.received, "with the gap still open");
+            assertTrue(out.ok, "gas for six cycles settles");
+            assertEq(out.arbBefore, 6, "after six partial cycles");
+            assertEq(out.received, ample.received, "as at full gas");
         }
     }
 
     /// After two partial cycles the round finds nothing more to try. That empty round counts as
-    /// the third covered unit, so a swap that cannot afford the next read still settles, with
-    /// the rule over and no cycle after it. The lowest gas that settles is found, and the
-    /// swap there and above it ends after two cycles.
+    /// one of the six covered units, and the search then ends with no cycle after it. The
+    /// lowest gas that settles is found, and the swap there and above it ends after two cycles.
     function testEmptyRoundCountsAsACoveredUnit() public {
         _stage(150, 8_000_000, 400_000);
         uint256 lowest = _lowest(5_000_000, 6_500_000);
@@ -323,7 +325,7 @@ contract ArbitragePartialTest is PartialWorld {
 
     function testFinePassWithAWideGap() public {
         _stage(150, 8_000_000, 1_600_000);
-        _fine(_lowest(5_000_000, 6_500_000));
+        _fine(_lowest(5_000_000, hook.gasForSwap(1)));
     }
 
     function _ascending(uint256 from, uint256 to, uint256 step) internal {
@@ -341,7 +343,7 @@ contract ArbitragePartialTest is PartialWorld {
     /// settles, with the search after the swap closing what it can.
     function testAfterTheSwapAPartialCycleNeverReverts() public {
         _stage(150, 8_000_000, 1_600_000);
-        uint256[4] memory rows = [uint256(5_750_000), 6_250_000, 6_750_000, 7_250_000];
+        uint256[4] memory rows = [uint256(7_750_000), 8_250_000, 8_750_000, 9_250_000];
         for (uint256 i; i < rows.length; i++) {
             Outcome memory out = _swap(rows[i]);
             assertTrue(out.ok, "settles");
@@ -372,20 +374,20 @@ contract ArbitragePartialTest is PartialWorld {
 
     /// `gasForSwap` is still enough with the new rule: a swap that brings it settles, with
     /// the hook's own allowance at the least it may be and far above.
-    function testGasForSwapIsEnoughWithThreePartialCycles() public {
+    function testGasForSwapIsEnoughWithSixPartialCycles() public {
         _stage(150, 0, 1_600_000);
         Outcome memory out = _swap(hook.gasForSwap(1));
         assertTrue(out.ok, "settles with the allowance at the minimum");
-        assertGe(out.arbBefore, 3, "after three cycles");
+        assertEq(out.arbBefore, 6, "after six cycles");
         hook.setLimits(1, address(szr), 30_000_000, 10e18, 1.0001e18);
         out = _swap(hook.gasForSwap(1));
         assertTrue(out.ok, "settles with the allowance far above");
-        assertGe(out.arbBefore, 3, "after three cycles");
+        assertEq(out.arbBefore, 6, "after six cycles");
     }
 
-    /// With costly leaders the world reaches two cycles before the swap, not three, so this
-    /// shows that `gasForSwap` is enough for two costly cycles. Three near-budget cycles are
-    /// covered by the arithmetic of `gasForSwap` alone, not by a test.
+    /// With costly leaders the world reaches two cycles before the swap, not six, so this
+    /// shows that `gasForSwap` is enough for two costly cycles. Six near-budget cycles are
+    /// covered by `testReserveCoversSixCyclesAtTheirBudget`.
     function testGasForSwapIsEnoughWithTwoCostlyCycles() public {
         _costlyLeaders();
         _stage(150, 0, 1_600_000);
@@ -398,19 +400,19 @@ contract ArbitragePartialTest is PartialWorld {
         assertEq(out.arbBefore, 2, "after two costly cycles");
     }
 
-    /// Three successful cycles over dust at every tick, each one a walk that stops short and
+    /// Six successful cycles over dust at every tick, each one a walk that stops short and
     /// then a whole-gap try, which is as much of the plan's budget as a working cycle uses. The
     /// allowance is far above `minimumGasLimit`, so a swap that brings exactly `gasForSwap`
     /// is not capped and would fail if the reserve were short. The lowest gas that settles runs
-    /// exactly three cycles and is below `gasForSwap`, and nothing from there up fails.
-    function testReserveCoversThreeCyclesAtTheirBudget() public {
+    /// exactly six cycles and is below `gasForSwap`, and nothing from there up fails.
+    function testReserveCoversSixCyclesAtTheirBudget() public {
         _stage(150, 30_000_000, 1_600_000);
         uint256 reserve = hook.gasForSwap(1);
         uint256 lowest = _lowest(5_000_000, reserve);
         emit log_named_uint("lowest passing gas", lowest);
         emit log_named_uint("gasForSwap", reserve);
-        assertEq(_swap(lowest).arbBefore, 3, "three cycles at the lowest gas");
-        assertLt(lowest, reserve, "three cycles need less than gasForSwap");
+        assertEq(_swap(lowest).arbBefore, 6, "six cycles at the lowest gas");
+        assertLt(lowest, reserve, "six cycles need less than gasForSwap");
         for (uint256 gas = lowest; gas <= reserve; gas += 100_000) {
             assertTrue(_swap(gas).ok, "more gas never fails");
         }

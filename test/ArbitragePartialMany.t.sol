@@ -100,31 +100,31 @@ contract ArbitragePartialManyTest is MultiWorld {
 
     /// A swap in the connecting pool of a market with two profit tokens searches two books in
     /// one search, with dust at every tick of both venues so that each cycle is partial. The
-    /// rule is shared across the books: a swap with gas for fewer than three cycles in all
-    /// reverts `InsufficientGas`, where it used to settle after one; with gas for three it
+    /// rule is shared across the books: a swap with gas for fewer than six cycles in all
+    /// reverts `InsufficientGas`, where it used to settle after one; with gas for six it
     /// settles, and at `gasForSwap` it does too. The boundary is found, not named.
-    function testBooksShareTheRuleAcrossThreePartialCycles() public {
+    function testBooksShareTheRuleAcrossSixPartialCycles() public {
         _stage(100_000e18);
-        uint256 lowest = _lowest(5_000_000, 7_500_000);
+        uint256 lowest = _lowest(5_000_000, hook.gasForSwap(id));
         uint256[3] memory short = [lowest - 100_000, lowest - 300_000, lowest - 500_000];
         for (uint256 i; i < short.length; i++) {
             (bool ok, bytes memory reason,) = _row(short[i]);
-            assertFalse(ok, "gas for fewer than three cycles fails");
+            assertFalse(ok, "gas for fewer than six cycles fails");
             assertTrue(_has(reason, ArbitrageLogic.InsufficientGas.selector), "for gas");
         }
         (bool settled,, uint256 before) = _row(lowest + 100_000);
-        assertTrue(settled, "gas for three cycles settles");
-        assertEq(before, 3, "after three partial cycles");
+        assertTrue(settled, "gas for six cycles settles");
+        assertEq(before, 6, "after six partial cycles");
         (settled,, before) = _row(hook.gasForSwap(id));
         assertTrue(settled, "and so does a swap that brings gasForSwap");
-        assertGe(before, 3, "after at least three");
+        assertEq(before, 6, "after six");
     }
 
     /// Steps of 20,000 from the lowest passing gas to 600,000 above: once a swap settles,
     /// none above it fails.
     function testFinePassAcrossBooks() public {
         _stage(100_000e18);
-        uint256 lowest = _lowest(5_000_000, 7_500_000);
+        uint256 lowest = _lowest(5_000_000, hook.gasForSwap(id));
         bool passed;
         for (uint256 gas = lowest; gas <= lowest + 600_000; gas += 20_000) {
             (bool ok,,) = _row(gas);
@@ -134,10 +134,11 @@ contract ArbitragePartialManyTest is MultiWorld {
         assertTrue(passed, "the sweep reached a passing swap");
     }
 
-    /// The same two books with no dust, so that cycles are full. A full cycle no longer ends
-    /// the rule before a swap: three cycles in all, across both books, do. The lowest gas that
-    /// settles runs exactly three, where full gas runs more, and less gas reverts for gas.
-    function testBooksShareTheRuleAcrossThreeFullCycles() public {
+    /// The same two books with no dust, so that cycles are full. A full cycle does not end
+    /// the rule before a swap: six cycles in all, across both books, do, which is every
+    /// round. The lowest gas that settles runs all six, as full gas does, and less gas
+    /// reverts for gas.
+    function testBooksShareTheRuleAcrossSixFullCycles() public {
         vm.prank(team);
         hook.setLimits(id, address(backing), 0, 1e15, 1.0001e18);
         _trade(first, address(coin), 100_000e18);
@@ -145,22 +146,22 @@ contract ArbitragePartialManyTest is MultiWorld {
         vm.recordLogs();
         (bool ok,, uint256 ample) = _row(30_000_000);
         assertTrue(ok, "ample gas settles");
-        assertGt(ample, 3, "full gas runs more than three cycles");
-        uint256 lowest = _lowest(1_000_000, 7_500_000);
+        assertEq(ample, 6, "full gas runs every round");
+        uint256 lowest = _lowest(1_000_000, hook.gasForSwap(id));
         (bool short, bytes memory reason,) = _row(lowest - 100_000);
-        assertFalse(short, "gas for fewer than three cycles fails");
+        assertFalse(short, "gas for fewer than six cycles fails");
         assertTrue(_has(reason, ArbitrageLogic.InsufficientGas.selector), "for gas");
         uint256 before;
         (ok,, before) = _row(lowest);
         assertTrue(ok, "the lowest gas settles");
-        assertEq(before, 3, "after exactly three full cycles");
+        assertEq(before, 6, "after exactly six full cycles");
         (ok,, before) = _row(hook.gasForSwap(id));
         assertTrue(ok, "gasForSwap settles");
-        assertGe(before, 3, "after at least three");
-        // The reserve covers them: three cycles fit well inside it, and nothing between the
-        // lowest gas and `gasForSwap` fails.
+        assertEq(before, 6, "after six");
+        // The reserve covers them: six cycles fit inside it, and nothing between the lowest
+        // gas and `gasForSwap` fails.
         uint256 reserve = hook.gasForSwap(id);
-        assertLt(lowest, reserve, "three full cycles need less than gasForSwap");
+        assertLt(lowest, reserve, "six full cycles need less than gasForSwap");
         for (uint256 gas = lowest; gas <= reserve; gas += 250_000) {
             (ok,,) = _row(gas);
             assertTrue(ok, "more gas never fails");

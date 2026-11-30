@@ -11,8 +11,10 @@ import { Currency } from "v4-core/types/Currency.sol";
 
 /// @dev The P2 band the Phase 3 reviewer found (docs/specs/hook-logic-tools-round2.md, T1): in
 /// `ArbitrageFollowFloorTest._world(2, 0, 150)`, with a 250k SZR sale that costs 2.29M gas on
-/// its own, a swap passes at 7.60M, fails with `InsufficientGas` at 7.72M, and passes again from
-/// 7.76M. The fuzzer's sweep must flag it, and tag it SWAPCOST, not assert it.
+/// its own, a swap passed at 7.60M, failed with `InsufficientGas` at 7.72M, and passed again
+/// from 7.76M, under the three-unit rule. The fuzzer's sweep flagged it as SWAPCOST. Under
+/// the six-unit rule (docs/specs/hook-required-all-rounds.md) the reserve is wide enough and
+/// the world has no band: it passes from 7.77M with `gasForSwap` at 11.74M.
 contract ArbitrageGasDifferentialBandTest is ArbitrageGasDifferential {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
@@ -37,6 +39,7 @@ contract ArbitrageGasDifferentialBandTest is ArbitrageGasDifferential {
         // Each probe is a 250k sale costing 2.3M gas, and the whole test has about 1B: a short
         // walk for the lowest pass.
         lowestWindow = 100_000;
+        sweepStep = 40_000;
         PoolKey[] memory extras = new PoolKey[](2);
         for (uint256 index; index < 2; index++) {
             extras[index] = _addHooked(address(usd), uint24(100 + index * 400));
@@ -56,23 +59,22 @@ contract ArbitrageGasDifferentialBandTest is ArbitrageGasDifferential {
         swap.amount = 250_000e18;
     }
 
-    /// The sweep around `gasForSwap` finds the band, and the swap's own cost tags it.
-    function testTheSweepFlagsTheBandAndTagsItSwapCost() public {
+    /// The band is gone. With every round required before a swap the reserve is wide enough,
+    /// in this world, for a swap that costs 2.29M on its own: a swap passes from the lowest
+    /// gas up, and the dense sweep around `gasForSwap` (coarser than it was, since each probe
+    /// costs more) finds no P2 level. The tool's SWAPCOST tag has no pinned world left here.
+    function testTheSweepFindsNoBandOnceEveryRoundIsRequired() public {
         Swap memory swap = _bandWorld();
         dense = true;
         Report memory report =
             _differential(swap, 0, false, false, "ArbitrageGasDifferentialBandTest");
         console2.log("lowest", report.low, "gasForSwap", hook.gasForSwap(1));
-        console2.log("band", report.bandFirst, report.bandLast);
-        console2.log("levels", report.p2Tagged);
-        console2.log("own cost", report.swapCost);
         assertTrue(report.valid, "the world swaps at full gas");
-        assertEq(report.p2, 0, "tagged, so not asserted");
-        assertGt(report.p2Tagged, 0, "the band is found");
-        assertGt(report.swapCost, SWAP_GAS, "tagged SWAPCOST");
+        assertEq(report.p2, 0, "no P2 failure");
+        assertEq(report.p2Tagged, 0, "and no band tagged");
     }
 
-    /// Without the dense sweep the 20 log-spaced levels step over the band.
+    /// The 20 log-spaced levels alone find nothing either.
     function testTheLogSweepAloneMissesTheBand() public {
         Swap memory swap = _bandWorld();
         dense = false;

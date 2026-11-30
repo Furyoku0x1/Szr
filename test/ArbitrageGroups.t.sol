@@ -137,7 +137,7 @@ contract ArbitrageGroupsTest is ArbitrageWorld {
         _setLeaders(address(usd), _list(_id(usdPool)));
         // Eight groups of one leader: the default allowance is no longer enough.
         vm.expectRevert(ArbitrageLogic.InvalidLimit.selector);
-        hook.setLimits(1, address(szr), 8_000_000, 10e18, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 10e18, 1.0001e18);
         hook.setLimits(1, address(szr), uint32(hook.minimumGasLimit(1)), 10e18, 1.0001e18);
         // With the hook on, growing a group past what the allowance covers is refused.
         bytes32[] memory list = new bytes32[](2);

@@ -59,18 +59,19 @@ contract ArbitragePartialSizesTest is SizingWorld {
     /// A first cycle whose size was a half of the gap (the walk is off and the estimate and
     /// the whole gap overshoot) closes only part of it. A swap that brings gas for that one
     /// cycle and no more used to settle with the rest of the gap open; it now reverts
-    /// `InsufficientGas`, and one with gas for three such cycles settles.
+    /// `InsufficientGas`, and so does one with gas for three of them (6.0M); it takes the gas
+    /// for every covered unit before a swap (6.25M) to settle.
     function testPartialFallbackCycleDoesNotReleaseTheRule() public {
         _overshoot(16_000);
         _on();
-        uint256[3] memory short = [uint256(4_500_000), 4_750_000, 5_000_000];
+        uint256[4] memory short = [uint256(4_500_000), 4_750_000, 5_000_000, 6_000_000];
         for (uint256 i; i < short.length; i++) {
             (bool ok, bytes memory reason) = _swapWith(usdPool, short[i]);
             assertFalse(ok, "a swap short of gas for the next cycle fails");
             assertTrue(_has(reason, ArbitrageLogic.InsufficientGas.selector), "for gas");
         }
-        (bool settled,) = _swapWith(usdPool, 6_000_000);
-        assertTrue(settled, "with gas for three cycles it settles");
+        (bool settled,) = _swapWith(usdPool, 6_250_000);
+        assertTrue(settled, "with gas for every covered unit it settles");
         (settled,) = _swapWith(usdPool, hook.gasForSwap(1));
         assertTrue(settled, "and so does one that brings gasForSwap");
     }

@@ -327,7 +327,7 @@ contract MetricLiquidityExtensionMarketTest is MetricExtensionWorld {
         PoolKey memory low = _addHooked(address(usd), 500);
         hook.setLimits(1, address(szr), 0, 0, 1.0001e18);
         _trade(low, address(szr), 150_000e18);
-        hook.setLimits(1, address(szr), 8_000_000, 0, 1.0001e18);
+        hook.setLimits(1, address(szr), 11_000_000, 0, 1.0001e18);
         bool zeroForOne = Currency.unwrap(usdPool.currency0) == address(usd);
         bytes memory call = abi.encodeCall(
             mext.swap,

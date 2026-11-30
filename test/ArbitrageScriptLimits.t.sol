@@ -93,15 +93,15 @@ contract ArbitrageScriptLimitsTest is MarketsWorld {
         tokens[2] = address(third);
     }
 
-    /// 27-L-2: a market that is on, given the leaders of two full tokens (12.56M), is set up
-    /// with no allowance given: the room made first is 13M, where it was 9M.
+    /// 27-L-2: a market that is on, given the leaders of two full tokens (18.65M), is set up
+    /// with no allowance given: the room made first is 19M.
     function testScriptMakesRoomForTwoFullTokens() public {
         address[] memory tokens = _twoTokens();
         uint256 opened = _opened(tokens);
         OpenArbitrageMarket setup = new OpenArbitrageMarket();
         setup.run(_full(tokens, 3, 0, opened));
-        assertEq(hook.minimumGasLimit(opened), 12_560_000, "two full tokens");
-        assertEq(hook.market(opened).gasLimit, 12_560_000, "set at the least they need");
+        assertEq(hook.minimumGasLimit(opened), 18_650_000, "two full tokens");
+        assertEq(hook.market(opened).gasLimit, 18_650_000, "set at the least they need");
     }
 
     /// A market needing more than the room made refuses, and says so; the allowance asked for
@@ -117,7 +117,7 @@ contract ArbitrageScriptLimitsTest is MarketsWorld {
         vm.stopBroadcast();
         big.gasLimit = 25_000_000;
         setup.run(big);
-        assertEq(hook.minimumGasLimit(opened), 14_680_000, "three tokens");
+        assertEq(hook.minimumGasLimit(opened), 21_490_000, "three tokens");
         assertEq(hook.market(opened).gasLimit, 25_000_000, "the allowance asked for");
     }
 

@@ -39,7 +39,7 @@ abstract contract ArbitrageBenchPriceBase is ArbitrageWorld {
             ),
             ""
         );
-        hook.setLimits(1, address(szr), 8_000_000, MINIMUM, 1e18);
+        hook.setLimits(1, address(szr), 11_000_000, MINIMUM, 1e18);
     }
 
     /// Every other pool of the world scaled up by `k`, so the focus is well funded next to it.
@@ -69,7 +69,7 @@ abstract contract ArbitrageBenchPriceBase is ArbitrageWorld {
         uint256 inventory = core.unreleasedSupply();
         hook.setLimits(1, address(szr), 0, MINIMUM, 1e18);
         _trade(focus, address(szr), sale);
-        hook.setLimits(1, address(szr), 8_000_000, MINIMUM, 1e18);
+        hook.setLimits(1, address(szr), 11_000_000, MINIMUM, 1e18);
         hook.arb(_id(focus));
         control = core.unreleasedSupply() - inventory;
         vm.revertToState(start);

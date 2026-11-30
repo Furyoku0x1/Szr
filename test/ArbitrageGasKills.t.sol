@@ -32,6 +32,6 @@ contract ArbitrageGasKillsTest is PartialWorld {
         Outcome memory ample = _swap(30_000_000);
         assertTrue(ample.ok, "ample gas settles");
         uint256 stipend = hook.minimumGasLimit(1);
-        _sweep(stipend, stipend + stipend / 32 + 800_000, 10_000, ample);
+        _sweep(stipend, stipend + stipend / 32 + 800_000, 25_000, ample);
     }
 }
