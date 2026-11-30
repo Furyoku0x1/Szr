@@ -5,6 +5,7 @@ import { Test, console2 } from "forge-std/Test.sol";
 import { IERC20 } from "forge-std/interfaces/IERC20.sol";
 import { Liquidity } from "../../src/Liquidity.sol";
 import { SzrCore } from "../../src/SzrCore.sol";
+import { TreasuryRoutes } from "../../src/treasury/TreasuryRoutes.sol";
 import { SzrTreasury } from "../../src/SzrTreasury.sol";
 import { IndexPool } from "../../src/index/IndexPool.sol";
 import { IndexPoolFactory } from "../../src/index/IndexPoolFactory.sol";
@@ -49,22 +50,22 @@ contract SzrTreasuryForkTest is Test {
             new SzrTreasury(core, LIQUIDITY.poolManager(), IMetricFactory(METRIC_FACTORY));
     }
 
-    function _hops(SzrTreasury.Hop memory one)
+    function _hops(TreasuryRoutes.Hop memory one)
         internal
         pure
-        returns (SzrTreasury.Hop[] memory r)
+        returns (TreasuryRoutes.Hop[] memory r)
     {
-        r = new SzrTreasury.Hop[](1);
+        r = new TreasuryRoutes.Hop[](1);
         r[0] = one;
     }
 
-    function _hop(SzrTreasury.Venue venue, address pool, address out)
+    function _hop(TreasuryRoutes.Venue venue, address pool, address out)
         internal
         pure
-        returns (SzrTreasury.Hop memory)
+        returns (TreasuryRoutes.Hop memory)
     {
         PoolKey memory none;
-        return SzrTreasury.Hop(venue, none, pool, out);
+        return TreasuryRoutes.Hop(venue, none, pool, out);
     }
 
     /// An index pool of NVDA and USDG whose protocol is the treasury, busy enough to owe a cut.
@@ -106,12 +107,12 @@ contract SzrTreasuryForkTest is Test {
         vm.startPrank(manager);
         // USDG to WETH on the live Metric pool.
         (uint256 backed, uint256 fee) = treasury.back(
-            USDG, cutUsdg, _hops(_hop(SzrTreasury.Venue.METRIC, METRIC, WETH)), 1, FAR
+            USDG, cutUsdg, _hops(_hop(TreasuryRoutes.Venue.METRIC, METRIC, WETH)), 1, FAR
         );
         // NVDA to USDG in the index pool, then USDG to WETH on Metric.
-        SzrTreasury.Hop[] memory route = new SzrTreasury.Hop[](2);
-        route[0] = _hop(SzrTreasury.Venue.INDEX, address(pool), USDG);
-        route[1] = _hop(SzrTreasury.Venue.METRIC, METRIC, WETH);
+        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](2);
+        route[0] = _hop(TreasuryRoutes.Venue.INDEX, address(pool), USDG);
+        route[1] = _hop(TreasuryRoutes.Venue.METRIC, METRIC, WETH);
         (uint256 more, uint256 moreFee) = treasury.back(NVDA, cutNvda, route, 1, FAR);
         vm.stopPrank();
         console2.log("backed, team fee (wei of WETH)", backed + more, fee + moreFee);
@@ -143,8 +144,8 @@ contract SzrTreasuryForkTest is Test {
         if (partner != WETH) return vm.skip(true);
         deal(WETH, address(treasury), 1e18);
         uint256 inventory = core.unreleasedSupply();
-        SzrTreasury.Hop[] memory route = new SzrTreasury.Hop[](1);
-        route[0] = SzrTreasury.Hop(SzrTreasury.Venue.V4, key, address(0), szr);
+        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](1);
+        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.V4, key, address(0), szr);
         vm.prank(manager);
         uint256 retired = treasury.retire(WETH, 1e18, route, 1, FAR);
         console2.log("SZR retired for 1 WETH", retired);

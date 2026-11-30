@@ -7,6 +7,7 @@ import { TreasuryWorld, _treasury } from "./SzrTreasury.t.sol";
 import { ArbitrageWorld } from "./utils/ArbitrageWorld.sol";
 import { TestAsset } from "./utils/TestAsset.sol";
 import { MockMetricPool } from "./utils/metric/MockMetricPool.sol";
+import { TreasuryRoutes } from "../src/treasury/TreasuryRoutes.sol";
 import { SzrTreasury } from "../src/SzrTreasury.sol";
 import { ArbitrageLogic } from "../src/arbitrage/ArbitrageLogic.sol";
 import { IIndexHook } from "../src/interfaces/IIndexHook.sol";
@@ -202,7 +203,7 @@ contract SzrTreasuryRoutesTest is TreasuryWorld {
         _mark();
         // Out and back again, so that both directions of the pool are used.
         backing.mint(address(treasury), 50e18);
-        SzrTreasury.Hop[] memory route = _route(
+        TreasuryRoutes.Hop[] memory route = _route(
             _metricHop(address(pool), address(coin)),
             _metricHop(address(pool), address(backing))
         );
@@ -223,7 +224,7 @@ contract SzrTreasuryRoutesTest is TreasuryWorld {
     function test_mixedMultihopFromAStockToken() public {
         IndexPool index = _indexPool(address(coin), address(usdg));
         MockMetricPool metric = _metricPool(address(usdg), address(backing));
-        SzrTreasury.Hop[] memory route = _route(
+        TreasuryRoutes.Hop[] memory route = _route(
             _indexHop(address(index), address(usdg)),
             _metricHop(address(metric), address(backing))
         );
@@ -241,7 +242,7 @@ contract SzrTreasuryRoutesTest is TreasuryWorld {
     function test_aRouteMayStartFromWethThroughNativeEth() public {
         PoolKey memory native = _v4Pool(address(0), address(coin));
         PoolKey memory erc20 = _v4Pool(address(backing), address(coin));
-        SzrTreasury.Hop[] memory route =
+        TreasuryRoutes.Hop[] memory route =
             _route(_v4Hop(native, address(coin)), _v4Hop(erc20, address(backing)));
         (uint256 backed, uint256 fee) = _back(backing, 100e18, route);
         assertGt(backed + fee, 95e18, "two fees");
@@ -254,7 +255,7 @@ contract SzrTreasuryRoutesTest is TreasuryWorld {
         metric.setMaxFill(40e18);
         IndexPool index = _indexPool(address(usdg), address(backing));
         uint256 poolUsdg = usdg.balanceOf(address(index));
-        SzrTreasury.Hop[] memory route = _route(
+        TreasuryRoutes.Hop[] memory route = _route(
             _metricHop(address(metric), address(usdg)),
             _indexHop(address(index), address(backing))
         );
@@ -301,19 +302,23 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         backing.mint(address(fake), 1_000e18);
     }
 
-    function _one(address pool, address out) internal pure returns (SzrTreasury.Hop[] memory) {
+    function _one(address pool, address out)
+        internal
+        pure
+        returns (TreasuryRoutes.Hop[] memory)
+    {
         PoolKey memory none;
-        SzrTreasury.Hop[] memory route = new SzrTreasury.Hop[](1);
-        route[0] = SzrTreasury.Hop(SzrTreasury.Venue.INDEX, none, pool, out);
+        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](1);
+        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.INDEX, none, pool, out);
         return route;
     }
 
-    function _asMetric(SzrTreasury.Hop[] memory route)
+    function _asMetric(TreasuryRoutes.Hop[] memory route)
         internal
         pure
-        returns (SzrTreasury.Hop[] memory)
+        returns (TreasuryRoutes.Hop[] memory)
     {
-        route[0].venue = SzrTreasury.Venue.METRIC;
+        route[0].venue = TreasuryRoutes.Venue.METRIC;
         return route;
     }
 
@@ -321,8 +326,9 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         MockMetricPool metric = _metricPool(address(coin), address(backing));
         metric.setMode(3, 1);
         coin.mint(address(treasury), 100e18);
-        SzrTreasury.Hop[] memory route = _route(_metricHop(address(metric), address(backing)));
-        vm.expectRevert(SzrTreasury.Overspent.selector);
+        TreasuryRoutes.Hop[] memory route =
+            _route(_metricHop(address(metric), address(backing)));
+        vm.expectRevert(TreasuryRoutes.Overspent.selector);
         treasury.back(address(coin), 99e18, route, 0, FAR);
         assertEq(coin.balanceOf(address(treasury)), 100e18);
     }
@@ -333,7 +339,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         metricFactory.register(address(hostile));
         hostile.aim(address(other), abi.encodeCall(other.poke, (address(treasury))));
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.NotPool.selector);
+        vm.expectRevert(TreasuryRoutes.NotPool.selector);
         treasury.back(
             address(coin), 10e18, _route(_metricHop(address(hostile), address(backing))), 0, FAR
         );
@@ -348,14 +354,14 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
             address(treasury), abi.encodeCall(treasury.metricOmmSwapCallback, (0, 1, ""))
         );
         TestAsset(low).mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.Overspent.selector);
+        vm.expectRevert(TreasuryRoutes.Overspent.selector);
         treasury.back(low, 10e18, _route(_metricHop(address(hostile), high)), 0, FAR);
     }
 
     function test_amountsAboveTheMaximumRevert() public {
         MockMetricPool metric = _metricPool(address(coin), address(backing));
         PoolKey memory pool = _v4Pool(address(backing), address(coin));
-        vm.expectRevert(SzrTreasury.AboveMaximum.selector);
+        vm.expectRevert(TreasuryRoutes.AboveMaximum.selector);
         treasury.back(
             address(coin),
             1 << 127,
@@ -364,9 +370,9 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
             FAR
         );
         // At 2^255 the v4 amount would have negated into an exact-output swap.
-        vm.expectRevert(SzrTreasury.AboveMaximum.selector);
+        vm.expectRevert(TreasuryRoutes.AboveMaximum.selector);
         treasury.back(address(coin), 1 << 255, _route(_v4Hop(pool, address(backing))), 0, FAR);
-        vm.expectRevert(SzrTreasury.AboveMaximum.selector);
+        vm.expectRevert(TreasuryRoutes.AboveMaximum.selector);
         treasury.back(
             address(coin),
             uint256(type(uint128).max) + 1,
@@ -379,12 +385,12 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
     function test_unknownMetricAndIndexPoolsRevert() public {
         HostileMetric hostile = new HostileMetric(address(coin), address(backing));
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.UnknownPool.selector);
+        vm.expectRevert(TreasuryRoutes.UnknownPool.selector);
         treasury.back(
             address(coin), 10e18, _route(_metricHop(address(hostile), address(backing))), 0, FAR
         );
         FakeIndex outsider = new FakeIndex();
-        vm.expectRevert(SzrTreasury.UnknownPool.selector);
+        vm.expectRevert(TreasuryRoutes.UnknownPool.selector);
         treasury.back(address(coin), 10e18, _one(address(outsider), address(backing)), 0, FAR);
     }
 
@@ -392,7 +398,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         FakeIndex fake = _fakeIndex();
         fake.aim(1, address(0), "");
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.BelowMinimum.selector);
+        vm.expectRevert(TreasuryRoutes.BelowMinimum.selector);
         treasury.back(address(coin), 10e18, _one(address(fake), address(backing)), 1, FAR);
         assertEq(coin.balanceOf(address(treasury)), 10e18);
     }
@@ -401,7 +407,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         FakeIndex fake = _fakeIndex();
         fake.aim(5, address(0), "");
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.ShortDelivery.selector);
+        vm.expectRevert(TreasuryRoutes.ShortDelivery.selector);
         treasury.back(address(coin), 10e18, _one(address(fake), address(usdg)), 1, FAR);
     }
 
@@ -411,7 +417,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         short.mint(address(fake), 100e18);
         short.setShort(true);
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.ShortDelivery.selector);
+        vm.expectRevert(TreasuryRoutes.ShortDelivery.selector);
         treasury.back(address(coin), 10e18, _one(address(fake), address(short)), 1, FAR);
     }
 
@@ -422,7 +428,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         PoolKey memory pool = _v4Pool(address(short), address(backing));
         short.setShort(true);
         short.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.TransferMismatch.selector);
+        vm.expectRevert(TreasuryRoutes.TransferMismatch.selector);
         treasury.back(address(short), 10e18, _route(_v4Hop(pool, address(backing))), 0, FAR);
     }
 
@@ -448,7 +454,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         FakeIndex fake = _fakeIndex();
         usdg.mint(address(fake), 100e18);
         greedy.mint(address(treasury), 100e18);
-        vm.expectRevert(SzrTreasury.Overspent.selector);
+        vm.expectRevert(TreasuryRoutes.Overspent.selector);
         treasury.back(address(greedy), 10e18, _one(address(fake), address(usdg)), 1, FAR);
     }
 
@@ -457,7 +463,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         FakeIndex fake = _fakeIndex();
         HostileMetric hostile = new HostileMetric(address(coin), address(backing));
         metricFactory.register(address(hostile));
-        SzrTreasury.Hop[] memory empty = _empty();
+        TreasuryRoutes.Hop[] memory empty = _empty();
         bytes[2] memory calls = [
             abi.encodeCall(treasury.back, (address(backing), 1, empty, 0, FAR)),
             abi.encodeCall(treasury.retire, (address(szrToken), 1, empty, 0, FAR))
@@ -535,9 +541,9 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
 
     /// The venue pays the treasury's pending cut mid-hop. The cut must not make a route that
     /// delivered too little look good, and when the route is good it stays uncounted.
-    function _assertCutIsNotOutput(SzrTreasury.Hop[] memory route, uint256 cut) internal {
+    function _assertCutIsNotOutput(TreasuryRoutes.Hop[] memory route, uint256 cut) internal {
         coin.mint(address(treasury), 20e18);
-        vm.expectRevert(SzrTreasury.BelowMinimum.selector);
+        vm.expectRevert(TreasuryRoutes.BelowMinimum.selector);
         treasury.back(address(coin), 10e18, route, 10e18, FAR);
         // The same route with a fair minimum: only the venue's own output is backed.
         (uint256 backed, uint256 fee) = treasury.back(address(coin), 10e18, route, 9e18, FAR);
@@ -565,7 +571,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
         // The pool pays nothing and, mid-swap, pays the treasury's pending cut.
         hostile.aim(address(owing), abi.encodeCall(owing.payProtocol, (address(backing))));
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(SzrTreasury.BelowMinimum.selector);
+        vm.expectRevert(TreasuryRoutes.BelowMinimum.selector);
         treasury.back(
             address(coin),
             10e18,
@@ -585,7 +591,7 @@ contract SzrTreasuryHostileTest is TreasuryWorld {
             narrow, IPoolManager.ModifyLiquidityParams(-60, 60, int256(1_000e18), 0), ""
         );
         PoolKey memory deep = _v4Pool(address(backing), address(coin));
-        SzrTreasury.Hop[] memory route =
+        TreasuryRoutes.Hop[] memory route =
             _route(_v4Hop(narrow, address(coin)), _v4Hop(deep, address(backing)));
         backing.mint(address(treasury), 100e18);
         (uint256 backed, uint256 fee) = treasury.back(address(backing), 100e18, route, 1, FAR);
@@ -612,9 +618,10 @@ contract SzrTreasuryHookTest is ArbitrageWorld {
         treasury = _treasury(core, manager, IMetricFactory(address(1)));
     }
 
-    function _route() internal view returns (SzrTreasury.Hop[] memory route) {
-        route = new SzrTreasury.Hop[](1);
-        route[0] = SzrTreasury.Hop(SzrTreasury.Venue.V4, usdPool, address(0), address(szr));
+    function _route() internal view returns (TreasuryRoutes.Hop[] memory route) {
+        route = new TreasuryRoutes.Hop[](1);
+        route[0] =
+            TreasuryRoutes.Hop(TreasuryRoutes.Venue.V4, usdPool, address(0), address(szr));
     }
 
     function test_retireThroughTheHookedSzrPoolRunsTheSearch() public {

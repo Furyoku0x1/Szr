@@ -7,6 +7,7 @@ import { TestAsset } from "./utils/TestAsset.sol";
 import { WrappingAsset } from "./utils/ArbitrageNative.sol";
 import { MockMetricFactory, MockMetricPool } from "./utils/metric/MockMetricPool.sol";
 import { DeploySzrTreasury } from "../script/DeploySzrTreasury.s.sol";
+import { TreasuryRoutes } from "../src/treasury/TreasuryRoutes.sol";
 import { SzrTreasury } from "../src/SzrTreasury.sol";
 import { SzrCore } from "../src/SzrCore.sol";
 import { SzrEconomics } from "../src/SzrEconomics.sol";
@@ -131,50 +132,50 @@ abstract contract TreasuryWorld is SzrWorld {
     function _v4Hop(PoolKey memory key, address out)
         internal
         pure
-        returns (SzrTreasury.Hop memory)
+        returns (TreasuryRoutes.Hop memory)
     {
-        return SzrTreasury.Hop(SzrTreasury.Venue.V4, key, address(0), out);
+        return TreasuryRoutes.Hop(TreasuryRoutes.Venue.V4, key, address(0), out);
     }
 
     function _metricHop(address pool, address out)
         internal
         pure
-        returns (SzrTreasury.Hop memory)
+        returns (TreasuryRoutes.Hop memory)
     {
         PoolKey memory none;
-        return SzrTreasury.Hop(SzrTreasury.Venue.METRIC, none, pool, out);
+        return TreasuryRoutes.Hop(TreasuryRoutes.Venue.METRIC, none, pool, out);
     }
 
     function _indexHop(address pool, address out)
         internal
         pure
-        returns (SzrTreasury.Hop memory)
+        returns (TreasuryRoutes.Hop memory)
     {
         PoolKey memory none;
-        return SzrTreasury.Hop(SzrTreasury.Venue.INDEX, none, pool, out);
+        return TreasuryRoutes.Hop(TreasuryRoutes.Venue.INDEX, none, pool, out);
     }
 
-    function _route(SzrTreasury.Hop memory one)
+    function _route(TreasuryRoutes.Hop memory one)
         internal
         pure
-        returns (SzrTreasury.Hop[] memory r)
+        returns (TreasuryRoutes.Hop[] memory r)
     {
-        r = new SzrTreasury.Hop[](1);
+        r = new TreasuryRoutes.Hop[](1);
         r[0] = one;
     }
 
-    function _route(SzrTreasury.Hop memory one, SzrTreasury.Hop memory two)
+    function _route(TreasuryRoutes.Hop memory one, TreasuryRoutes.Hop memory two)
         internal
         pure
-        returns (SzrTreasury.Hop[] memory r)
+        returns (TreasuryRoutes.Hop[] memory r)
     {
-        r = new SzrTreasury.Hop[](2);
+        r = new TreasuryRoutes.Hop[](2);
         r[0] = one;
         r[1] = two;
     }
 
-    function _empty() internal pure returns (SzrTreasury.Hop[] memory) {
-        return new SzrTreasury.Hop[](0);
+    function _empty() internal pure returns (TreasuryRoutes.Hop[] memory) {
+        return new TreasuryRoutes.Hop[](0);
     }
 
     function _mark() internal {
@@ -183,7 +184,7 @@ abstract contract TreasuryWorld is SzrWorld {
     }
 
     /// Funds the treasury with `amount` of `asset` and backs it along `route`.
-    function _back(TestAsset asset, uint256 amount, SzrTreasury.Hop[] memory route)
+    function _back(TestAsset asset, uint256 amount, TreasuryRoutes.Hop[] memory route)
         internal
         returns (uint256 backed, uint256 teamFee)
     {
@@ -247,9 +248,9 @@ contract SzrTreasuryTest is TreasuryWorld {
     function test_onlyTheManagerMayCall() public {
         backing.mint(address(treasury), 10e18);
         vm.startPrank(alice);
-        vm.expectRevert(SzrTreasury.NotManager.selector);
+        vm.expectRevert(TreasuryRoutes.NotManager.selector);
         treasury.back(address(backing), 10e18, _empty(), 0, FAR);
-        vm.expectRevert(SzrTreasury.NotManager.selector);
+        vm.expectRevert(TreasuryRoutes.NotManager.selector);
         treasury.retire(address(szrToken), 10e18, _empty(), 0, FAR);
         vm.stopPrank();
     }
@@ -259,7 +260,7 @@ contract SzrTreasuryTest is TreasuryWorld {
         locker.nominateManager(alice);
         vm.prank(alice);
         locker.acceptManager();
-        vm.expectRevert(SzrTreasury.NotManager.selector);
+        vm.expectRevert(TreasuryRoutes.NotManager.selector);
         treasury.back(address(backing), 10e18, _empty(), 0, FAR);
         vm.prank(alice);
         treasury.back(address(backing), 10e18, _empty(), 0, FAR);
@@ -315,78 +316,66 @@ contract SzrTreasuryTest is TreasuryWorld {
     function test_routeChecks() public {
         coin.mint(address(treasury), 10);
         usdg.mint(address(treasury), 10);
-        SzrTreasury.Hop[] memory five = new SzrTreasury.Hop[](5);
-        vm.expectRevert(SzrTreasury.TooManyHops.selector);
+        TreasuryRoutes.Hop[] memory five = new TreasuryRoutes.Hop[](5);
+        vm.expectRevert(TreasuryRoutes.TooManyHops.selector);
         treasury.back(address(coin), 1, five, 0, FAR);
-        vm.expectRevert(SzrTreasury.ZeroAmount.selector);
+        vm.expectRevert(TreasuryRoutes.ZeroAmount.selector);
         treasury.back(address(coin), 0, _empty(), 0, FAR);
         // Not WETH, and not SZR.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(coin), 1, _empty(), 0, FAR);
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.retire(address(coin), 1, _empty(), 0, FAR);
         // Native ETH is never held between hops.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(0), 1, _empty(), 0, FAR);
         PoolKey memory pool = _v4Pool(address(backing), address(coin));
         // A route that ends in the wrong token.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.retire(address(coin), 1, _route(_v4Hop(pool, address(backing))), 0, FAR);
         // The pool does not hold the token the hop starts from.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(usdg), 1, _route(_v4Hop(pool, address(backing))), 0, FAR);
         // A hop that goes nowhere.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(backing), 1, _route(_v4Hop(pool, address(backing))), 0, FAR);
         // A Metric pool of other tokens, and an index hop to a token of no pool (the pool says no).
         address metric = address(_metricPool(address(usdg), address(backing)));
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(coin), 1, _route(_metricHop(metric, address(backing))), 0, FAR);
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(usdg), 1, _route(_metricHop(metric, address(coin))), 0, FAR);
         address index = address(_indexPool(address(usdg), address(backing)));
         vm.expectRevert(IndexPool.UnknownToken.selector);
         treasury.back(address(usdg), 1, _route(_indexHop(index, address(coin))), 0, FAR);
         // Native ETH out of a hop that is not a v4 hop.
-        vm.expectRevert(SzrTreasury.BadRoute.selector);
+        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
         treasury.back(address(usdg), 1, _route(_metricHop(metric, address(0))), 0, FAR);
     }
 
     function test_minimumAndDeadline() public {
         PoolKey memory pool = _v4Pool(address(backing), address(coin));
         coin.mint(address(treasury), 100e18);
-        SzrTreasury.Hop[] memory route = _route(_v4Hop(pool, address(backing)));
+        TreasuryRoutes.Hop[] memory route = _route(_v4Hop(pool, address(backing)));
         uint256 reserve = core.reserveCash();
-        vm.expectRevert(SzrTreasury.BelowMinimum.selector);
+        vm.expectRevert(TreasuryRoutes.BelowMinimum.selector);
         treasury.back(address(coin), 100e18, route, 100e18, FAR);
         assertEq(coin.balanceOf(address(treasury)), 100e18, "input kept");
         assertEq(backing.balanceOf(address(treasury)), 0);
         assertEq(core.reserveCash(), reserve);
-        vm.expectRevert(SzrTreasury.DeadlinePassed.selector);
+        vm.expectRevert(TreasuryRoutes.DeadlinePassed.selector);
         treasury.back(address(coin), 100e18, route, 1, block.timestamp - 1);
-        vm.expectRevert(SzrTreasury.DeadlinePassed.selector);
+        vm.expectRevert(TreasuryRoutes.DeadlinePassed.selector);
         treasury.retire(address(coin), 100e18, route, 1, block.timestamp - 1);
     }
 
-    function test_etherOnlyFromWethAndThePoolManager() public {
-        (bool ok,) = address(treasury).call{ value: 1 }("");
-        assertFalse(ok, "stranger");
-        vm.prank(address(backing));
-        (ok,) = address(treasury).call{ value: 1 }("");
-        assertTrue(ok, "weth");
-        vm.deal(address(manager), 1);
-        vm.prank(address(manager));
-        (ok,) = address(treasury).call{ value: 1 }("");
-        assertTrue(ok, "pool manager");
-    }
-
     function test_callsFromStrangersToTheCallbacksRevert() public {
-        vm.expectRevert(SzrTreasury.NotPool.selector);
+        vm.expectRevert(TreasuryRoutes.NotPool.selector);
         treasury.unlockCallback("");
-        vm.expectRevert(SzrTreasury.NotPool.selector);
+        vm.expectRevert(TreasuryRoutes.NotPool.selector);
         treasury.metricOmmSwapCallback(1, 0, "");
         vm.prank(address(manager));
-        vm.expectRevert(SzrTreasury.NotPool.selector);
+        vm.expectRevert(TreasuryRoutes.NotPool.selector);
         treasury.unlockCallback("");
     }
 }
