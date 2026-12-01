@@ -368,7 +368,7 @@ contract IndexBalancerThinVenueTest is BalancerWorld {
         assertEq(cycle.sellPool, address(venue), "the Metric venue predicts most");
         Outcome memory hit = _measure();
         assertGe(hit.profit, base.profit * 95 / 100, "captured through v4");
-        assertEq(hit.aside, 0, "nothing set aside");
+        assertEq(_othersAside(), 0, "nothing set aside");
     }
 
     /// The attacker's version: A = [Metric refusing, thin, deep], B = [thin, deep]. The swap
@@ -385,7 +385,17 @@ contract IndexBalancerThinVenueTest is BalancerWorld {
         routes[2] = IndexBalancerState.Route(false, honestA, address(0));
         _attachRoutes(pool, u, a, routes, 1e15, 0);
         _listTwo(b, _thinWhole(b, 0.95e18, WHOLE_DUST), honestB);
-        _report(10, "refusing-metric-thin", base, _measure(), false);
+        Outcome memory hit = _measure();
+        hit.aside = _othersAside();
+        _report(10, "refusing-metric-thin", base, hit, false);
+    }
+
+    /// After a swap in which A's Metric venue, its first route, refused: its own candidate
+    /// is set aside (`docs/specs/index-balancer-lean.md`, 4), and this checks that nothing
+    /// else is, either way round. Returns 1 if anything else is.
+    function _othersAside() internal view returns (uint256) {
+        _assertOnlyRefusingAside(pool, b, a, 0);
+        return _benched(a, b) ? 1 : 0;
     }
 
     /// Three refusing Metric venues per token: each plan drops one, and when a token has none

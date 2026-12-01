@@ -173,9 +173,10 @@ contract IndexBalancerHardeningTest is BalancerWorld {
         assertGe(_assertInvariants(other), 1, "balanced through the fallback");
         uint256 price = _poolPrice(other, first, second);
         assertLt(_distance(price, 1.05e18), 0.01e18, "closed against the fallback");
-        (uint64 until,) = balancer.benchedPair(address(other), second, first);
-        assertEq(until, 0, "nothing set aside");
-        (until,) = balancer.benchedPair(address(other), first, second);
+        // The Metric venue whose reading gives nothing refused at once: its candidate alone
+        // is set aside (lean spec, 4), never the fallback's nor the pair.
+        _assertOnlyRefusingAside(other, second, first, 0);
+        (uint64 until,) = balancer.benchedPair(address(other), first, second);
         assertEq(until, 0, "nothing set aside");
     }
 }

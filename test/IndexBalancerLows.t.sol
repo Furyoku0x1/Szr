@@ -94,7 +94,9 @@ contract IndexBalancerLowsTest is BalancerWorld {
         _swap(pool, unit, coin, 1e18, true);
         (uint256 stood, uint256 asides) = _balancedAt();
         assertGt(stood, 0, "closed through v4");
-        assertEq(asides, 0, "nothing set aside");
+        // Metric failing at once sets its own candidate aside (lean spec, 4), and only it.
+        assertEq(asides, 1, "only the Metric venue's candidate set aside");
+        _assertOnlyRefusingAside(pool, unit, coin, 1);
     }
 
     /// One that names another, honest Metric venue as the one refusing drops itself, and

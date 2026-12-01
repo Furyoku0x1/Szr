@@ -127,6 +127,14 @@ contract MockBinPool is IMetricPool {
     /// Set, `swap` reverts with exactly these bytes, as a hostile pool or extension might.
     bytes public revertData;
 
+    /// Set to make a swap burn this percentage of the gas it is given and then refuse; at
+    /// 100, nearly all of it, as a pool that runs out of gas would.
+    uint256 public swapBurn;
+
+    function setSwapBurn(uint256 share) external {
+        swapBurn = share;
+    }
+
     function setRevertData(bytes calldata data) external {
         revertData = data;
     }
@@ -219,6 +227,11 @@ contract MockBinPool is IMetricPool {
         bytes calldata callbackData,
         bytes calldata
     ) external returns (int128 amount0, int128 amount1) {
+        if (swapBurn != 0) {
+            uint256 stop = swapBurn >= 100 ? 3000 : gasleft() - gasleft() * swapBurn / 100;
+            while (gasleft() > stop) { }
+            revert("burnt");
+        }
         bytes memory refusal = revertData;
         if (refusal.length != 0) {
             assembly {

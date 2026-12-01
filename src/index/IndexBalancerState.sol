@@ -79,6 +79,14 @@ abstract contract IndexBalancerState {
     /// Whether a Metric venue read this call was locked: the call is inside a swap on it.
     /// Written by the planner, read by the balancer, so declared where both see its slot.
     bool internal transient metricLocked;
+    /// The widest gap either way of the last plan whose pair was in line past any doubt,
+    /// plus one, or zero. Written by the planner, read by the balancer.
+    uint256 internal transient quietWidth;
+    /// The pool and pair of the last before-swap call that planned in full and found
+    /// nothing, for the call after the same swap, and the widest gap that plan read: copied
+    /// from `quietWidth`, which any later plan, `gap` included, overwrites.
+    bytes32 internal transient quietPair;
+    uint256 internal transient quietGap;
 
     error ZeroAddress();
     error UnknownPool();

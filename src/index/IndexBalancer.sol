@@ -44,6 +44,9 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     uint256 internal constant SEED = 1 << 255;
     uint256 public constant BENCH_TIME = 3 minutes;
     uint256 public constant MAX_SHARE = IndexCycle.MAX_SHARE; // of a balance, in one cycle
+    /// The most cycles one call runs: a cycle that spent all one cycle may is followed by
+    /// another while the gap lasts.
+    uint256 public constant MAX_CYCLES = 3;
 
     /// @dev Below this on entry nothing is tried, so a starved call returns instead of
     /// running out. Kept back after the work for clearing the re-entry flag.
@@ -147,10 +150,76 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         _enter(msg.sender, tokenIn, tokenOut, BEFORE, sender, type(uint256).max);
     }
 
-    function afterSwap(address sender, address tokenIn, address tokenOut, uint256, uint256)
-        external
-    {
+    function afterSwap(
+        address sender,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) external {
+        if (_quiet(msg.sender, tokenIn, tokenOut, amountIn, amountOut)) {
+            return;
+        }
         _enter(msg.sender, tokenIn, tokenOut, AFTER, sender, type(uint256).max);
+    }
+
+    /// @dev Whether the swap just made cannot have opened a gap the search after it would
+    /// act on: the call before it, in this transaction, planned this pair in full and found
+    /// it in line, and the swap moved the pool's price too little to open the floor. The
+    /// record is only ever made by a pool's own `beforeSwap`, and is cleared when read.
+    function _quiet(
+        address pool,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) internal returns (bool) {
+        if (quietPair != keccak256(abi.encode(pool, tokenIn, tokenOut))) {
+            return false;
+        }
+        quietPair = bytes32(0);
+        uint256 move = _moved(pool, tokenIn, tokenOut, amountIn, amountOut);
+        if (move == 0) return false;
+        // The pool's price moved by at most `move`, so every gap grew to at most
+        // `(1 + gap) × move − 1`, rounded up.
+        uint256 most = FixedPointMathLib.fullMulDivUp(WAD + quietGap, move, WAD);
+        return most < WAD + _floor(pool, limitSet[pool].minimumGap);
+    }
+
+    /// @dev At least the factor by which the swap moved the pool's price of the pair (WAD),
+    /// or zero if that cannot be bounded. The balances before it are taken as now less what
+    /// was paid in and now plus what was paid out: the protocol's cut of what was paid in
+    /// left the pool, so the balance paid in is taken too low, which overstates the move.
+    /// The weights cancel in the ratio of the two prices.
+    function _moved(
+        address pool,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) internal view returns (uint256) {
+        address[] memory list = IndexPool(pool).tokens();
+        uint256[] memory held;
+        try IndexPool(pool).balances() returns (uint256[] memory balances) {
+            held = balances;
+        } catch {
+            return 0;
+        }
+        (uint256 nowIn, uint256 nowOut) = (0, 0);
+        for (uint256 index; index < list.length; index++) {
+            if (list[index] == tokenIn) nowIn = held[index];
+            if (list[index] == tokenOut) nowOut = held[index];
+        }
+        if (nowIn <= amountIn) return 0;
+        if (nowOut == 0) return 0;
+        if (nowIn > type(uint128).max) return 0;
+        if (nowOut > type(uint128).max) return 0;
+        uint256 paid = FixedPointMathLib.fullMulDivUp(nowIn, WAD, nowIn - amountIn);
+        uint256 sent = FixedPointMathLib.fullMulDivUp(nowOut + amountOut, WAD, nowOut);
+        // A move past twice the price is never skipped, which keeps the product in range.
+        if (paid > 2 * WAD) return 0;
+        if (sent > 2 * WAD) return 0;
+        return FixedPointMathLib.fullMulDivUp(paid, sent, WAD);
     }
 
     /// Balances one pair of `pool` now. Anyone may call it; it pays the caller nothing.
@@ -187,7 +256,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// it is undone and goes no further. `drained` says the pool manager was short of what
     /// it owed the balancer, which the caller turns into `Blocked` before a swap. A Metric
     /// venue that quoted but would not trade is dropped for the rest of the call and the
-    /// pair tried again with the next best venue.
+    /// pair tried again with the next best venue. A cycle that paid and spent all one cycle
+    /// may is followed by another the same way round, up to `MAX_CYCLES`, while gas lasts.
     function run(address pool, address tokenA, address tokenB, uint256 kind, address sender)
         external
         returns (uint256 profit, bool drained)
@@ -199,11 +269,20 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         assembly ("memory-safe") {
             mstore(skip, 0)
         }
-        for (uint256 round; round <= MAX_DROPS; round++) {
-            address failed;
-            (profit, drained, failed) = _round(pool, tokenA, tokenB, kind, sender, skip);
-            if (failed == address(0)) return (profit, drained);
-            if (round == MAX_DROPS) {
+        address want;
+        uint256 cycles;
+        for (uint256 round; round < MAX_DROPS + MAX_CYCLES; round++) {
+            (uint256 earned, bool short, address failed) =
+                _round(pool, tokenA, tokenB, kind, sender, skip, want);
+            if (earned != 0) {
+                (profit, cycles, want) = (profit + earned, cycles + 1, failed);
+                if (!_again(want, cycles, kind)) return (profit, false);
+                continue;
+            }
+            // Whatever stops a further cycle leaves what the ones before it paid standing.
+            if (profit != 0) return (profit, false);
+            if (failed == address(0)) return (0, short);
+            if (skip.length == MAX_DROPS) {
                 _asideRefused(pool, kind, skip);
                 return (0, false);
             }
@@ -216,15 +295,31 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         }
     }
 
+    /// @dev Whether a cycle that paid is followed by another: only one that spent all one
+    /// cycle may (`want` its `take`), up to `MAX_CYCLES`, and only with the gas for one more
+    /// plan and try. Never before a swap: further cycles there would use up the pool's
+    /// outflow for the window, and the swap itself could then be refused, undoing them; the
+    /// call after the swap takes the rest.
+    function _again(address want, uint256 cycles, uint256 kind) internal view returns (bool) {
+        if (want == address(0)) return false;
+        if (kind == BEFORE) return false;
+        if (cycles == MAX_CYCLES) return false;
+        return gasleft() >= SIZING_GAS + SIZING_RESERVE + ATTEMPT_GAS;
+    }
+
     /// @dev One plan of the pair and its tries, with the Metric pools in `skip` left out.
-    /// `failed` is a Metric pool that would not trade, when that is why the tries stopped.
+    /// `failed` is a Metric pool that would not trade, when that is why the tries stopped;
+    /// after a cycle that paid it is instead that cycle's `take` if it spent all one cycle
+    /// may, and zero if not. `want`, once a cycle has paid this call, is its `take`: a
+    /// further cycle runs only that way round and, failing, sets nothing aside.
     function _round(
         address pool,
         address tokenA,
         address tokenB,
         uint256 kind,
         address sender,
-        address[] memory skip
+        address[] memory skip,
+        address want
     ) internal returns (uint256 profit, bool drained, address failed) {
         Cycle memory cycle;
         uint256 width;
@@ -246,27 +341,35 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             if (first != 0) cycle.spend = first;
             if (first == 0) cycle.spend = cycle.spend == 0 ? 0 : cycle.spend | SEED;
         }
-        bytes32 pair = keccak256(abi.encode(pool, cycle.pay, cycle.take));
-        if (!_worthTrying(cycle, width, pair)) {
-            _asideRefused(pool, kind, skip);
+        // A further cycle runs only the way round the first did: its profit is in one token.
+        if (want != address(0)) {
+            if (cycle.take != want) return (0, false, address(0));
+        }
+        if (!_worthTrying(cycle, width)) {
+            if (want == address(0)) _nothing(pool, tokenA, tokenB, kind, skip);
             return (0, false, address(0));
         }
-        // A keeper has no payment to credit: it is not the payer.
-        (address resync, bool go, bool stuck) =
-            _release(pool, cycle.unit, kind == KEEPER ? address(0) : sender);
-        // A waiting payment that could not be sent back blocks before a swap (L-2).
-        if (!go) return (0, stuck, address(0));
+        address resync;
+        {
+            bool go;
+            bool stuck;
+            // A keeper has no payment to credit: it is not the payer.
+            (resync, go, stuck) =
+                _release(pool, cycle.unit, kind == KEEPER ? address(0) : sender);
+            // A waiting payment that could not be sent back blocks before a swap (L-2).
+            if (!go) return (0, stuck, address(0));
+        }
         bool aside;
         (lastDrained, lastRefused) = (false, address(0));
         (profit, aside) = _tries(cycle);
         (drained, failed) = (lastDrained, lastRefused);
         _resync(resync);
-        if (profit != 0) return (_balanced(cycle, profit), false, address(0));
+        if (profit != 0) return (_balanced(cycle, profit), false, _capped(cycle));
+        // After a cycle has paid this call, a failure sets nothing aside: the gap it left
+        // is what the cycle that paid could not take, not a fault of the venues.
+        if (want != address(0)) return (0, false, address(0));
         if (failed != address(0)) {
-            if (refusedPair == bytes32(0)) {
-                (refusedPair, refusedWidth) = (pair, width);
-                refusedToken = failed == cycle.sellPool ? cycle.take : cycle.pay;
-            }
+            _refusal(cycle, width, kind, failed, aside);
             return (0, false, failed);
         }
         // A keeper chooses its gas, so its failures set nothing aside, as with the arbitrage
@@ -274,6 +377,34 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (!aside) return (0, drained, address(0));
         if (kind == KEEPER) return (0, false, address(0));
         _setAside(cycle, width);
+    }
+
+    /// @dev Nothing worth trying, before any cycle has paid this call. Planned in full with
+    /// nothing dropped and nothing tried before a swap, the pair leaves a record that may let
+    /// the call after the swap return at once (`_quiet`).
+    function _nothing(
+        address pool,
+        address tokenA,
+        address tokenB,
+        uint256 kind,
+        address[] memory skip
+    ) internal {
+        _asideRefused(pool, kind, skip);
+        if (kind != BEFORE) return;
+        if (skip.length != 0) return;
+        uint256 width = quietWidth;
+        if (width == 0) return;
+        quietPair = keccak256(abi.encode(pool, tokenA, tokenB));
+        quietGap = width - 1;
+    }
+
+    /// @dev The `take` of a cycle that paid if it spent all one cycle may, else zero: the
+    /// whole gap was more than `_mostTaken`, or the size it spent was that.
+    function _capped(Cycle memory cycle) internal pure returns (address) {
+        uint256 most = _mostTaken(cycle);
+        if (most == 0) return address(0);
+        if (cycle.spend >= most) return cycle.take;
+        return _gapTaken(cycle) >= most ? cycle.take : address(0);
     }
 
     /// @dev A pair whose Metric venue would not trade earlier this call, and whose token has
@@ -294,6 +425,32 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         emit SetAside(pool, address(0), address(0), refusedWidth);
     }
 
+    /// @dev A round whose Metric venue `failed` would not trade. The first this call is
+    /// recorded for `_asideRefused`. A venue of the cycle's own that refused `quick`ly,
+    /// leaving most of its stipend, so not for want of gas, sets the cycle's candidate aside,
+    /// as failed tries do, so that the swaps after this one do not size and try it again; it
+    /// is still dropped for the rest of this call. Never on a keeper's call, and never on a
+    /// name that is not one of the cycle's venues: a token could revert with any name.
+    function _refusal(
+        Cycle memory cycle,
+        uint256 width,
+        uint256 kind,
+        address failed,
+        bool quick
+    ) internal {
+        if (refusedPair == bytes32(0)) {
+            refusedPair = keccak256(abi.encode(cycle.pool, cycle.pay, cycle.take));
+            refusedWidth = width;
+            refusedToken = failed == cycle.sellPool ? cycle.take : cycle.pay;
+        }
+        if (!quick) return;
+        if (kind == KEEPER) return;
+        if (failed != cycle.sellPool) {
+            if (failed != cycle.buyPool) return;
+        }
+        _setAside(cycle, width);
+    }
+
     /// @dev Sets aside the cycle's candidate, its two venues, not the pair: a venue whose
     /// cycles fail does not keep the pair from its other venues.
     function _setAside(Cycle memory cycle, uint256 width) internal {
@@ -309,24 +466,23 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     /// @dev Whether a gap is wide enough and its pair not set aside, and the cycle's limit.
-    function _worthTrying(Cycle memory cycle, uint256 width, bytes32 pair)
-        internal
-        view
-        returns (bool)
-    {
+    function _worthTrying(Cycle memory cycle, uint256 width) internal view returns (bool) {
         if (width == 0) return false;
         Limits memory limits = limitSet[cycle.pool];
-        // Never a gap smaller than twice the pool's own fee. The balancer pays that fee on
-        // its pool leg, so a narrower gap would mostly be tried, lose and be set aside.
-        uint256 floor = IndexPool(cycle.pool).swapFee() * FEE_FLOOR / WAD;
-        if (limits.minimumGap > floor) floor = limits.minimumGap;
-        if (width < floor) return false;
-        Bench memory bench = benches[pair];
+        if (width < _floor(cycle.pool, limits.minimumGap)) return false;
+        Bench memory bench = benches[keccak256(abi.encode(cycle.pool, cycle.pay, cycle.take))];
         if (block.timestamp < bench.until) {
             if (width / BENCH_ESCAPE < bench.gap) return false;
         }
         cycle.minimumProfit = limits.minimumProfit;
         return true;
+    }
+
+    /// @dev Never a gap smaller than twice the pool's own fee. The balancer pays that fee on
+    /// its pool leg, so a narrower gap would mostly be tried, lose and be set aside.
+    function _floor(address pool, uint256 minimumGap) internal view returns (uint256 floor) {
+        floor = IndexPool(pool).swapFee() * FEE_FLOOR / WAD;
+        if (minimumGap > floor) floor = minimumGap;
     }
 
     /// @dev One try at one size, undone by the caller unless it pays.
@@ -430,6 +586,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         address sender,
         uint256 cap
     ) internal returns (uint256 profit) {
+        // Only the call right after the before-swap call that made it may read the record.
+        quietPair = bytes32(0);
         bool busy = _entered();
         if (busy) {
             if (kind != BEFORE) return 0;
@@ -526,9 +684,11 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             uint256 available = gasleft();
             uint256 profit = _try(cycle, stipend);
             if (profit != 0) return (profit, false);
-            if (lastDrained) return (0, false);
-            if (lastRefused != address(0)) return (0, false);
             uint256 used = available - gasleft();
+            if (lastDrained) return (0, false);
+            // A refusal is the venue's own only if it left most of the stipend: one that ran
+            // out of gas several frames down can leave more than the 16th a failed try may.
+            if (lastRefused != address(0)) return (0, used < stipend / 2);
             budget = used < budget ? budget - used : 0;
             // A try that ran out of gas deep down leaves each frame above it a 64th, so it
             // used most but not all of its stipend. Any such try, the last on what is left of
@@ -589,9 +749,9 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             uint256 available = gasleft();
             uint256 profit = _try(cycle, stipend);
             if (profit != 0) return (profit, false);
-            if (lastDrained) return (0, false);
-            if (lastRefused != address(0)) return (0, false);
             uint256 used = available - gasleft();
+            if (lastDrained) return (0, false);
+            if (lastRefused != address(0)) return (0, used < stipend / 2);
             budget = used < budget ? budget - used : 0;
             if (used >= stipend - stipend / 16) return (0, false);
         }
@@ -874,6 +1034,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// input: paying in `pay` raises the pool's price of `take` by
     /// `(balanceTake / balanceTake') ^ ((wTake + wPay) / wPay)`. No more than `_mostTaken`.
     function _whole(Cycle memory cycle) internal pure returns (uint256 amount) {
+        amount = _gapTaken(cycle);
+        uint256 most = _mostTaken(cycle);
+        if (amount > most) amount = most;
+    }
+
+    /// @dev `_whole` before it is held to `_mostTaken`.
+    function _gapTaken(Cycle memory cycle) internal pure returns (uint256) {
         uint256 wide = WAD + cycle.edge;
         uint256 ratio = FixedPointMathLib.fullMulDiv(wide, wide, WAD);
         uint256 exponent = FixedPointMathLib.fullMulDiv(
@@ -881,9 +1048,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         );
         uint256 grown = uint256(FixedPointMathLib.powWad(int256(ratio), int256(exponent)));
         if (grown <= WAD) return 0;
-        amount = FixedPointMathLib.fullMulDiv(cycle.balanceTake, grown - WAD, grown);
-        uint256 most = _mostTaken(cycle);
-        if (amount > most) amount = most;
+        return FixedPointMathLib.fullMulDiv(cycle.balanceTake, grown - WAD, grown);
     }
 
     /// @dev What the pool pays out of `take` for `IndexCycle._most` of `pay`, the most one

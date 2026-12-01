@@ -133,7 +133,9 @@ contract IndexBalancerMetricTest is BalancerWorld {
             (uint64 until,) = balancer.benchedPair(address(pool), unit, token);
             if (run < 2) {
                 assertGe(swaps, 1, "closed through the next venue");
-                assertEq(until, 0, "nothing set aside");
+                // The refusing venue's own candidate is set aside (lean spec, 4); the next
+                // venue's and the pair are not.
+                _assertOnlyRefusingAside(pool, unit, token, 1);
             } else {
                 assertEq(swaps, 0, "nothing to fall back on");
                 assertGt(until, 0, "set aside");

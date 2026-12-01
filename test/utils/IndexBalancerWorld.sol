@@ -52,7 +52,7 @@ function deployBalancer(
 }
 
 /// @dev The balancer with its planning exposed, for tests that need the cycle it would run.
-/// It adds views only.
+/// It adds views, and `quietAfter`, which writes only transient storage.
 contract BalancerHarness is IndexBalancer {
     constructor(
         IPoolManager poolManager_,
@@ -111,6 +111,27 @@ contract BalancerHarness is IndexBalancer {
         return (bench.until, bench.gap);
     }
 
+    /// How many of the pair's candidates, `take` taken and `pay` paid, are set aside now,
+    /// and how many of those sell `take` on its route at `sell`; and whether the pair's own
+    /// bench is set.
+    function candidatesAside(address pool, address pay, address take, uint256 sell)
+        external
+        view
+        returns (uint256 total, uint256 selling, bool pairAside)
+    {
+        uint256[] memory sells = _words(pool, take);
+        uint256[] memory buys = _words(pool, pay);
+        for (uint256 index; index < sells.length; index++) {
+            for (uint256 buy; buy < buys.length; buy++) {
+                bytes32 key = _candidateKey(pool, pay, take, sells[index], buys[buy]);
+                if (benches[key].until <= block.timestamp) continue;
+                total++;
+                if (index == sell) selling++;
+            }
+        }
+        pairAside = benches[keccak256(abi.encode(pool, pay, take))].until > block.timestamp;
+    }
+
     function _words(address pool, address token) internal view returns (uint256[] memory) {
         if (token == units[pool]) return new uint256[](1);
         return live[pool][token];
@@ -138,6 +159,48 @@ contract BalancerHarness is IndexBalancer {
 
     function mostTaken(Cycle memory cycle) external pure returns (uint256) {
         return _mostTaken(cycle);
+    }
+
+    /// The after-swap check run on a record of `pair` with `width`, as one call, since a
+    /// test's calls do not share transient storage; then whether it was cleared.
+    function quietAfter(
+        bytes32 pair,
+        uint256 width,
+        address pool,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) external returns (bool skipped, bool cleared) {
+        (quietPair, quietGap) = (pair, width - 1);
+        skipped = _quiet(pool, tokenIn, tokenOut, amountIn, amountOut);
+        cleared = quietPair == bytes32(0);
+    }
+
+    /// As `quietAfter`, with a plan of the pair through `gap`, as anyone may make, between
+    /// the record and the check.
+    function quietAfterAPlan(
+        bytes32 pair,
+        uint256 width,
+        address pool,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) external returns (bool) {
+        (quietPair, quietGap) = (pair, width - 1);
+        this.gap(pool, tokenIn, tokenOut);
+        return _quiet(pool, tokenIn, tokenOut, amountIn, amountOut);
+    }
+
+    function moved(
+        address pool,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut
+    ) external view returns (uint256) {
+        return _moved(pool, tokenIn, tokenOut, amountIn, amountOut);
     }
 }
 
@@ -364,6 +427,21 @@ abstract contract BalancerWorld is IndexWorld {
         // code, which would put the test contracts over Foundry's size limit.
         balancer = _deployBalancer(manager, factory, IMetricFactory(address(metricFactory)));
         settings = IndexSettings(address(balancer));
+    }
+
+    /// After calls in which the Metric venue on `take`'s route `sell` quoted and would not
+    /// trade: only its candidates are set aside (`docs/specs/index-balancer-lean.md`, 4), one
+    /// per refusal, each with the venue it was paired with; never another candidate of the
+    /// pair nor the pair itself.
+    function _assertOnlyRefusingAside(IndexPool pool, address pay, address take, uint256 sell)
+        internal
+        view
+    {
+        (uint256 total, uint256 selling, bool pairAside) =
+            balancer.candidatesAside(address(pool), pay, take, sell);
+        assertGe(selling, 1, "the refusing venue's candidate is set aside");
+        assertEq(total, selling, "no other candidate is");
+        assertFalse(pairAside, "nor the pair");
     }
 
     /// Two new tokens of the given decimals, sorted.

@@ -112,6 +112,7 @@ contract IndexPlanner is IndexBalancerState {
         address[] memory skip,
         IndexSizer sizer
     ) external returns (Cycle memory cycle, uint256 found, uint256 first, bool short) {
+        quietWidth = 0;
         address unit = units[pool];
         if (unit == address(0)) return (cycle, 0, 0, false);
         if (tokenA == tokenB) return (cycle, 0, 0, false);
@@ -175,7 +176,7 @@ contract IndexPlanner is IndexBalancerState {
     /// positions; at each sum `tokenA` taken before `tokenB`, then the selling route's
     /// position lowest first. With a Metric venue locked the call is a drain, and nothing
     /// is sized.
-    function _choose(Search memory search) internal view {
+    function _choose(Search memory search) internal {
         if (metricLocked) return;
         Cycle memory base = search.base;
         search.rateBA =
@@ -185,12 +186,14 @@ contract IndexPlanner is IndexBalancerState {
         // In line both ways at the best prices, every pair is: nothing more is read. The
         // floor is read only past that.
         if (_under(search.rateBA, search.bestA.bid, search.bestB.ask, 1)) {
-            if (_under(search.rateAB, search.bestB.bid, search.bestA.ask, 1)) return;
+            if (_under(search.rateAB, search.bestB.bid, search.bestA.ask, 1)) {
+                return _quiet(search);
+            }
         }
         _limits(search);
         if (_under(search.rateBA, search.bestA.bid, search.bestB.ask, search.floor)) {
             if (_under(search.rateAB, search.bestB.bid, search.bestA.ask, search.floor)) {
-                return;
+                return _quiet(search);
             }
         }
         (Readings memory read, uint256 countA) = (search.read, search.countA);
@@ -208,6 +211,18 @@ contract IndexPlanner is IndexBalancerState {
                 _candidate(search, true, sell, sum - sell);
             }
         }
+    }
+
+    /// @dev Records that the pair is in line past any doubt, every pair of its venues under
+    /// the floor both ways, with its widest gap either way, for the balancer's check after a
+    /// swap. A pool price outside the band the arithmetic is safe in is no such reading: a
+    /// small move could bring it back with a gap.
+    function _quiet(Search memory search) internal {
+        if (search.rateBA == 0) return;
+        if (search.rateAB == 0) return;
+        (uint256 one,) = _gap(search.rateBA, search.bestA.bid, search.bestB.ask);
+        (uint256 other,) = _gap(search.rateAB, search.bestB.bid, search.bestA.ask);
+        quietWidth = (one > other ? one : other) + 1;
     }
 
     /// @dev Sizes one candidate if its gap clears the floor and escapes its benches. Gas too

@@ -169,9 +169,13 @@ contract IndexBalancerGapsChoiceTest is BalancerWorld {
             assertEq(cycle.pay, unit, "the heavy token is paid");
             (, uint256 predicted,) = balancer.sizer().size(cycle);
             vm.recordLogs();
-            uint256 realised = balancer.balance(address(pool), token, unit);
-            assertEq(_spend(vm.getRecordedLogs()), first, "the walk's size ran");
+            uint256 total = balancer.balance(address(pool), token, unit);
+            // A gap this wide takes more than one cycle may (lean spec, 3): the first cycle
+            // runs the walk's size and is the one its prediction is held to.
+            (uint256 spend, uint256 realised) = _first(vm.getRecordedLogs());
+            assertEq(spend, first, "the walk's size ran");
             assertGt(realised, 0, "earns");
+            assertGe(total, realised, "the cycles after it add");
             uint256 ratio = predicted * 1e18 / realised;
             console.log("heavy / predicted over realised (WAD)", heavies[run], ratio);
             assertLe(ratio, PREDICTION_CEILING, "over-prediction widened");
@@ -179,10 +183,12 @@ contract IndexBalancerGapsChoiceTest is BalancerWorld {
         }
     }
 
-    function _spend(Vm.Log[] memory logs) internal pure returns (uint256 spend) {
+    /// The spend and profit of the call's first cycle.
+    function _first(Vm.Log[] memory logs) internal pure returns (uint256, uint256) {
         for (uint256 index; index < logs.length; index++) {
             if (logs[index].topics[0] != IndexBalancer.Balanced.selector) continue;
-            (spend,) = abi.decode(logs[index].data, (uint256, uint256));
+            return abi.decode(logs[index].data, (uint256, uint256));
         }
+        return (0, 0);
     }
 }

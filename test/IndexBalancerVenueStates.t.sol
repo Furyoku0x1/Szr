@@ -163,13 +163,25 @@ contract IndexBalancerVenueStatesTest is BalancerWorld {
             vm.recordLogs();
             gas[index] = _measuredSwap(index);
             (uint256 balanced, uint256 asides) = _scan();
-            assertEq(asides, 0, "nothing set aside");
+            // A Metric venue that prices and will not trade sets its own candidate aside on
+            // its first refusal (`docs/specs/index-balancer-lean.md`, 4); no other state
+            // sets anything aside.
+            uint256 refused = state == SWAP_PAUSED ? 1 : 0;
+            assertEq(asides, index == 0 ? refused : 0, "nothing set aside");
             if (index == 0) assertGe(balanced, 1, "the honest venue closed the gap");
             console.log("beside honest: state, swap, hook gas", state, index, gas[index]);
         }
         assertTrue(_venuePrice(honest, token) != honestBefore, "the honest venue traded");
         assertEq(_badMark(state), badBefore, "the bad venue never traded");
-        _assertNotBenched();
+        if (state != SWAP_PAUSED) _assertNotBenched();
+        if (state == SWAP_PAUSED) {
+            _assertOnlyRefusingAside(pool, unit, token, 0);
+            (uint64 until,) = balancer.benchedPair(address(pool), token, unit);
+            assertEq(until, 0, "nothing set aside, token paid");
+            // Its candidate waits out its bench before the recovered venue is tried.
+            (until,) = balancer.benchedPair(address(pool), unit, token);
+            vm.warp(until);
+        }
         for (uint256 index = 1; index < 5; index++) {
             assertLt(gas[index], QUIET, "quiet once the gap is closed");
         }
