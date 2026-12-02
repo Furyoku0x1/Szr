@@ -1,0 +1,78 @@
+{
+  "today": {
+    "v4Fresh": {
+      "swap": 865990,
+      "hook": 561844
+    },
+    "v4Seasoned": {
+      "swap": 638902,
+      "hook": 473510
+    },
+    "metricOnly": {
+      "swap": 921002,
+      "hook": 616856
+    },
+    "launchSetup": {
+      "swap": 1359528,
+      "hook": 1055370
+    },
+    "twoV4": {
+      "swap": 942548,
+      "hook": 638402
+    },
+    "twoCaps": {
+      "swap": 1122805,
+      "hook": 818659
+    },
+    "threeCaps": {
+      "swap": 2872989,
+      "hook": 2568843
+    },
+    "quietLaunch": {
+      "swap": 494581,
+      "hook": 190423
+    },
+    "sweep": {
+      "swap": 1837466,
+      "hook": 1837466
+    }
+  },
+  "amsterdam": {
+    "v4Fresh": {
+      "swap": 1966330,
+      "hook": 1000444
+    },
+    "v4Seasoned": {
+      "swap": 711802,
+      "hook": 493610
+    },
+    "metricOnly": {
+      "swap": 1931722,
+      "hook": 965836
+    },
+    "launchSetup": {
+      "swap": 2380548,
+      "hook": 1414650
+    },
+    "twoV4": {
+      "swap": 2042888,
+      "hook": 1077002
+    },
+    "twoCaps": {
+      "swap": 2198245,
+      "hook": 1232359
+    },
+    "threeCaps": {
+      "swap": 3773529,
+      "hook": 2807643
+    },
+    "quietLaunch": {
+      "swap": 1159121,
+      "hook": 193223
+    },
+    "sweep": {
+      "swap": 3782906,
+      "hook": 3782906
+    }
+  }
+}

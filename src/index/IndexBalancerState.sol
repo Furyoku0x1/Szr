@@ -45,10 +45,41 @@ abstract contract IndexBalancerState {
     /// The least gap acted on, as a multiple of the pool's swap fee (WAD).
     uint256 public constant FEE_FLOOR = 2e18;
     /// @dev The arbitrage hook's figures: the walk's gas, and the least a try is started with.
+    /// Measured under both rule sets (`docs/specs/index-balancer-amsterdam.md`): a walk costs
+    /// 85,000 plain and 231,000 where it is cut at this cap, the same to within 2% under
+    /// EIP-8037, so the walk's figure stands. A first try costs 0.63M to 0.74M under today's
+    /// rules and 1.75M to 1.81M under EIP-8037 (every new slot is state gas, about 131,000 where
+    /// today's rules ask 48,000). `ATTEMPT_GAS` is not raised to that: it is a term of
+    /// `_again`, of `SIZING_RESERVE` and of the planner's check, so raising it to 1.9M stops
+    /// the third cycle of a gap of three caps at 5.2M, which today captures about 155.
     uint256 internal constant SIZING_GAS = 240_000;
     uint256 internal constant ATTEMPT_GAS = 150_000;
-    /// @dev Kept back after the tries for setting a pair aside.
-    uint256 internal constant END_GAS = 40_000;
+    /// @dev What a first-ever honest try costs under EIP-8037 (1.81M measured on mock tokens
+    /// and venues, new slots), with margin. Live, on the fork under the Amsterdam profile from
+    /// cold accounts (2026-12-01): one hop through a v4 venue 1,741,200, two hops through two
+    /// v4 venues 1,762,162, one through the live Metric venue 1,860,533; this is 24% over the
+    /// last (`test/fork/IndexBalancerFullTryFork.t.sol`). A Metric venue's refusal sets its
+    /// candidate aside only on a try given at least this (`_quick`); nothing else asks about
+    /// gas. The price, at the launch allowance of 6,000,000: a pair whose Metric venues all
+    /// refuse is not set aside as a pair, since the later rounds' tries get under a full try;
+    /// the venues are still set aside one by one, and each later swap spends about 3.3M to
+    /// 3.5M of hook gas against 1.2M. From 7,000,000 the pair is set aside.
+    uint256 internal constant FULL_TRY_GAS = 2_300_000;
+    /// @dev The gas of the unlock that sends a waiting payment back to its payer. The worst
+    /// honest return is to a payer that never held the token (a router that had a user pay the
+    /// pool manager by `transferFrom`): a new balance slot. The least cap that passes, probed
+    /// 2026-12-02: a mock token 35,093 today and 127,342 under Amsterdam; live NVDA 42,587 and
+    /// 136,484; live USDG 38,020 and 131,812. 300,000 is 2.2 times the worst and under 6% of
+    /// the allowance it protects. Past it the unlock fails, the call is `stuck` and blocks
+    /// before the swap, as a waiting payment that cannot be sent back does: only the payer,
+    /// for its own swap.
+    uint256 internal constant RELEASE_GAS = 300_000;
+    /// @dev Kept back after the tries for setting a pair aside. The write and its event cost
+    /// 22,600 under today's rules and 110,700 under EIP-8037 (a new slot is state gas), so
+    /// 150,000 covers the worse with a third to spare. It is taken from the tries' budget and
+    /// is a term of `SIZING_RESERVE`, so it moves the gas levels at which a first, second and
+    /// third cycle start by about 110,000 under today's rules.
+    uint256 internal constant END_GAS = 150_000;
     /// @dev The most sizings one plan makes: the most candidates a plan can have.
     uint256 internal constant MAX_SIZED = 9;
     /// A gap this many times the one that failed is tried though set aside.

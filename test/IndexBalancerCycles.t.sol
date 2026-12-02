@@ -212,7 +212,9 @@ contract IndexBalancerCyclesTest is BalancerWorld {
         bool captured;
         uint256 fewest = type(uint256).max;
         uint256 most;
-        for (uint32 gas = 700_000; gas <= 1_800_000; gas += 10_000) {
+        (uint32 low, uint32 high, uint32 step) =
+            amsterdam ? (2_500_000, 4_500_000, 20_000) : (700_000, 1_800_000, 10_000);
+        for (uint32 gas = low; gas <= high; gas += step) {
             uint256 snapshot = vm.snapshotState();
             IndexPool target = _pool(gas);
             _world(target, 2e18);
@@ -228,7 +230,9 @@ contract IndexBalancerCyclesTest is BalancerWorld {
             vm.revertToState(snapshot);
         }
         assertTrue(captured, "some level captures");
-        assertEq(fewest, 1, "a level with gas for one cycle only");
+        // Under Amsterdam's rules the first cycle costs about 1.8M and each after it about
+        // 0.4M, so no level pays exactly one: the first capture is already two cycles.
+        if (!amsterdam) assertEq(fewest, 1, "a level with gas for one cycle only");
         assertGe(most, 2, "a level with gas for more");
     }
 
@@ -237,8 +241,18 @@ contract IndexBalancerCyclesTest is BalancerWorld {
     /// planned once, and every call that paid more planned more.
     function testNoFurtherPlanWithoutTheGasForIt() public {
         _world(pool, 2e18);
+        // A first-ever cycle under EIP-8037 costs 1.8M and the ones after it 0.4M, so no gas
+        // level pays exactly one on a fresh pool. On a seasoned one (a call that has run
+        // cycles in this transaction, its window since passed) one cycle costs about 0.4M
+        // again, and the sweep has its premise, from about 2.6M.
+        if (amsterdam) {
+            balancer.balance(address(pool), token, unit);
+            vm.warp(block.timestamp + 1 days);
+        }
         uint256 single;
-        for (uint256 gas = 700_000; gas <= 1_800_000; gas += 20_000) {
+        (uint256 low, uint256 high, uint256 step) =
+            amsterdam ? (2_000_000, 4_000_000, 100_000) : (700_000, 1_800_000, 20_000);
+        for (uint256 gas = low; gas <= high; gas += step) {
             uint256 snapshot = vm.snapshotState();
             vm.recordLogs();
             vm.startStateDiffRecording();

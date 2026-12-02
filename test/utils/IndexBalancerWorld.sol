@@ -22,7 +22,7 @@ import { IndexMetric } from "../../src/index/IndexMetric.sol";
 import { IndexBalancerState } from "../../src/index/IndexBalancerState.sol";
 import { IndexSettings } from "../../src/index/IndexSettings.sol";
 import { IndexPlanner } from "../../src/index/IndexPlanner.sol";
-import { Cycle } from "../../src/index/IndexSizer.sol";
+import { Cycle, IndexCycle } from "../../src/index/IndexSizer.sol";
 import { SizingQuoter } from "./ArbitrageSizing.sol";
 import { MockMetricFactory } from "./metric/MockMetricPool.sol";
 import { MockBinPool } from "./metric/MockBinPool.sol";
@@ -144,21 +144,25 @@ contract BalancerHarness is IndexBalancer {
         benches[keccak256(abi.encode(pool, pay, take))] = Bench(until, gap_);
     }
 
-    function whole(Cycle memory cycle) external pure returns (uint256) {
-        return _whole(cycle);
+    function whole(Cycle memory cycle) external pure returns (uint256 amount) {
+        amount = IndexCycle._gapTaken(cycle);
+        uint256 most = IndexCycle._mostTaken(cycle);
+        if (amount > most) amount = most;
     }
 
     /// The sizes a cut-short candidate with `seed` is tried at.
     function spread(Cycle memory cycle, uint256 seed)
         external
-        pure
+        view
         returns (uint256[4] memory)
     {
-        return _spread(cycle, seed);
+        uint256 limit = IndexCycle._gapTaken(cycle);
+        uint256 most = IndexCycle._mostTaken(cycle);
+        return sizer.spread(limit > most ? most : limit, seed);
     }
 
     function mostTaken(Cycle memory cycle) external pure returns (uint256) {
-        return _mostTaken(cycle);
+        return IndexCycle._mostTaken(cycle);
     }
 
     /// The after-swap check run on a record of `pair` with `width`, as one call, since a
@@ -308,6 +312,17 @@ contract IndexRouter is IUnlockCallback {
         markedAfter = Currency.unwrap(manager.getSyncedCurrency());
     }
 
+    /// As `payLocked`, but the payment is pulled from `from` by `transferFrom`, so the router
+    /// never holds the token: the return to it is to a first-time recipient.
+    function payFrom(address marked, address from, uint256 amount, bytes calldata call)
+        external
+    {
+        manager.sync(Currency.wrap(marked));
+        IndexToken(marked).transferFrom(from, address(manager), amount);
+        _call(call);
+        markedAfter = Currency.unwrap(manager.getSyncedCurrency());
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         (uint256 mode, address marked, uint256 amount, bytes memory call) =
             abi.decode(data, (uint256, address, uint256, bytes));
@@ -396,16 +411,43 @@ contract FakeIndexPool {
     }
 }
 
+/// @dev Writes one new storage slot, to tell the two rule sets apart.
+contract SlotProbe {
+    uint256 public stored;
+
+    function write() external {
+        stored = 1;
+    }
+}
+
 /// @dev A real pool manager and index pools hooked to the balancer, with plain v4 venues.
 abstract contract BalancerWorld is IndexWorld {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    uint32 internal constant HOOK_GAS = 3_000_000;
+    /// The hook allowance of the pools made here, or `HOOK_GAS` from the environment, so the
+    /// suite runs at other allowances without edits. Set in `setUp`: 3,000,000 under today's
+    /// rules, and 6,000,000 under Amsterdam's, where
+    /// the balancer's tests are held in full only from there.
+    uint32 internal HOOK_GAS;
+    /// The allowance of the pools the refusal tests make: 6,000,000, whose tries each get a
+    /// full try's gas, `FULL_TRY_GAS`, even after a refusal has used part of the budget; or
+    /// `REFUSAL_GAS` from the environment, to run them at the launch 5,200,000 as well.
+    uint32 internal immutable FULL_HOOK_GAS =
+        uint32(vm.envOr("REFUSAL_GAS", uint256(6_000_000)));
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
     /// Deep enough that a cycle closes most of the gap in the index pool.
     uint128 internal constant DEEP = 1e23;
+
+    /// A fresh storage slot costs about 48,000 gas under today's rules and about 131,000
+    /// under EIP-8037: anything above this is the new rules.
+    uint256 internal constant NEW_SLOT_BOUNDARY = 100_000;
+
+    /// Whether the tests run under Amsterdam's gas rules, read from what a new slot costs
+    /// in `setUp`, never from the profile's name. Tests pinned to a gas level hold a figure
+    /// for each rule set.
+    bool internal amsterdam;
 
     IPoolManager internal manager;
     PoolModifyLiquidityTest internal provider;
@@ -431,10 +473,21 @@ abstract contract BalancerWorld is IndexWorld {
         swapper = new PoolSwapTest(manager);
         quoter = new SizingQuoter(manager);
         metricFactory = new MockMetricFactory();
+        amsterdam = _newSlotGas() > NEW_SLOT_BOUNDARY;
+        HOOK_GAS =
+            uint32(vm.envOr("HOOK_GAS", amsterdam ? uint256(6_000_000) : uint256(3_000_000)));
         // Deployed from its artifact so that no test contract carries its 47 KB of creation
         // code, which would put the test contracts over Foundry's size limit.
         balancer = _deployBalancer(manager, factory, IMetricFactory(address(metricFactory)));
         settings = IndexSettings(address(balancer));
+    }
+
+    /// The gas of writing one new storage slot, from a call to a fresh contract.
+    function _newSlotGas() internal returns (uint256) {
+        SlotProbe probe = new SlotProbe();
+        uint256 before = gasleft();
+        probe.write();
+        return before - gasleft();
     }
 
     /// After calls in which the Metric venue on `take`'s route `sell` quoted and would not
@@ -475,7 +528,19 @@ abstract contract BalancerWorld is IndexWorld {
         internal
         returns (IndexPool pool)
     {
-        pool = _create(list, weights, FEE, address(balancer), HOOK_GAS);
+        return _hookedAt(HOOK_GAS, list, weights, amounts);
+    }
+
+    /// As `_hooked`, the hook given `gas`. A candidate is set aside for a Metric venue's
+    /// refusal only when its try was given `FULL_HOOK_GAS` or more, which the pools the
+    /// default `HOOK_GAS` makes are not.
+    function _hookedAt(
+        uint32 gas,
+        address[] memory list,
+        uint256[] memory weights,
+        uint256[] memory amounts
+    ) internal returns (IndexPool pool) {
+        pool = _create(list, weights, FEE, address(balancer), gas);
         for (uint256 index; index < list.length; index++) {
             IndexToken(list[index]).approve(address(pool), type(uint256).max);
         }

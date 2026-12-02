@@ -235,7 +235,9 @@ contract IndexPoolForkTest is Test {
         vm.cool(tokenOut);
         vm.prank(alice);
         uint256 start = gasleft();
-        pool.swap(tokenIn, tokenOut, amount, exactIn, limit, alice, FAR);
+        // The recipient is new: it holds none of the token it is paid, so the payout writes a
+        // new balance slot, which EIP-8037 prices as state gas.
+        pool.swap(tokenIn, tokenOut, amount, exactIn, limit, makeAddr("fresh recipient"), FAR);
         used = start - gasleft();
         vm.revertToState(snapshot);
     }

@@ -14,7 +14,8 @@ import { MockBinPool } from "./utils/metric/MockBinPool.sol";
 /// @dev A Metric venue that quotes and will not trade, beside a v4 venue
 /// (`docs/specs/index-balancer-lean.md`, 4): its candidate is set aside on its first refusal
 /// in a hooked call, so the swaps after it neither size nor try it; never the v4 candidate,
-/// never on a refusal that may have been for want of gas, never on a keeper's call.
+/// never on a refusal whose try was given under a full try's gas or used half of it, never
+/// on a keeper's call.
 contract IndexBalancerMetricAsideTest is BalancerWorld {
     address internal token;
     address internal unit;
@@ -27,7 +28,7 @@ contract IndexBalancerMetricAsideTest is BalancerWorld {
         super.setUp();
         address[] memory list = _two(18, 18);
         (token, unit) = (list[0], list[1]);
-        pool = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         metric = _metricVenue(token, unit, 1.06e18, 2000e18, true);
         IndexBalancerState.Route[] memory both = new IndexBalancerState.Route[](2);
         both[0] = _routes(_venue(token, unit, 1.04e18, DEEP, 3000))[0];
@@ -137,8 +138,9 @@ contract IndexBalancerMetricAsideTest is BalancerWorld {
 
     /// A failure whose revert names a Metric pool that is not one of the cycle's venues is a
     /// try that failed like any other (`docs/specs/index-balancer-fixes.md`, 4): here the
-    /// index pool's donation, in a v4 cycle, reverts with the Metric venue's name. The v4
-    /// candidate is set aside as failed tries set it aside, and the pair is not.
+    /// index pool's donation, in a v4 cycle, reverts with the Metric venue's name. The balancer
+    /// did not see the size lose, so nothing is set aside, the pair no more than the
+    /// candidate: each swap pays the v4 candidate's failed tries again.
     function testANameNotTheCyclesIsAnOrdinaryFailure() public {
         metric.setSwitches(0, false, false, false);
         // The Metric venue now bids under the v4 one, so the cycle is on v4 alone.
@@ -150,7 +152,7 @@ contract IndexBalancerMetricAsideTest is BalancerWorld {
         );
         _swap(pool, unit, token, 1e18, true);
         (uint64 until,) = balancer.benchedCandidate(address(pool), unit, token, 0, 0);
-        assertEq(until, block.timestamp + balancer.BENCH_TIME(), "set aside as failed tries");
+        assertEq(until, 0, "a failure the balancer did not see sets nothing aside");
         (,, bool pairAside) = balancer.candidatesAside(address(pool), unit, token, 1);
         assertFalse(pairAside, "nor the pair");
     }

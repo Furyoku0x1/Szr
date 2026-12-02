@@ -79,10 +79,15 @@ contract IndexPool is ERC20, ReentrancyGuard {
     uint256 public constant OUTFLOW_WINDOW = 24 hours;
     uint256 public constant OUTFLOW_FLOOR = 70e16; // of balance per share at the window's start
     /// Gas kept back for the swap itself when the hook is first called. It only makes a
-    /// swap that could not finish revert early; no amount lets a hook call go short. A cold
-    /// swap of real Robinhood stock tokens and USDG used at most 333,571 once both tokens
-    /// record a level (fork test, 2026-11-25), so 300,000 was raised to leave a third spare.
-    uint256 public constant SWAP_GAS = 450_000;
+    /// swap that could not finish revert early; no amount lets a hook call go short. The
+    /// locked swap step of real Robinhood stock tokens and USDG, cold, used at most 338,599
+    /// under today's rules and 1,008,739 under Amsterdam's (EIP-8037 prices every new slot
+    /// as state gas; fork test, 2026-12-01), and to a first-time recipient, whose payout
+    /// writes a new balance slot, 357,209 and 1,108,117. 1,400,000 is 39% over the first of
+    /// the larger and 26% over the second, so a swap sent with what the check asks for can
+    /// pay for itself and its hook calls. It was 450,000, a third over 333,571 measured on
+    /// 2026-11-25.
+    uint256 public constant SWAP_GAS = 1_400_000;
     /// Gas a hook call needs on top of what the hook is given: the call itself and what
     /// runs between the gas check and the call.
     uint256 public constant HOOK_CALL_GAS = 10_000;

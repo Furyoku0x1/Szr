@@ -116,7 +116,7 @@ contract IndexBalancerChecksTest is BalancerWorld {
         address coin = address(new IndexToken(18));
         _readyToken(coin);
         (list[0], list[1]) = coin < unit ? (coin, unit) : (unit, coin);
-        IndexPool pool = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        IndexPool pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         MockBinPool metric = _metricVenue(coin, unit, 1.05e18, 2000e18, true);
         _attachRoutes(pool, unit, coin, _metricRoutes(address(metric)), 1e15, 0);
         metric.setSwitches(0, false, true, false);

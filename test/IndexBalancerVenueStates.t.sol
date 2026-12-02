@@ -35,7 +35,7 @@ contract IndexBalancerVenueStatesTest is BalancerWorld {
     using StateLibrary for IPoolManager;
 
     /// The launch figure, `DeployIndexBalancer.HOOK_GAS`.
-    uint32 internal constant LAUNCH_GAS = 5_200_000;
+    uint32 internal constant LAUNCH_GAS = 6_000_000;
     /// Fixed before measuring: once the gap is closed, both hook calls of a swap together
     /// stay under a quarter of one call's allowance.
     uint256 internal constant QUIET = LAUNCH_GAS / 4;

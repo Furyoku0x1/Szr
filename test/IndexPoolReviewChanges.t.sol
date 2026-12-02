@@ -119,7 +119,9 @@ contract IndexPoolReviewChangesTest is IndexWorld {
     /// hook, called with the lock released, can read it.
     function testTotalSupplyReadsOutsideAnOperation() public {
         MockIndexHook hook = new MockIndexHook();
-        IndexPool pool = _pool(_same(18, 2), _equal(2), 1e6, address(hook), 500_000);
+        IndexPool pool = _pool(
+            _same(18, 2), _equal(2), 1e6, address(hook), _isAmsterdam() ? 4_000_000 : 500_000
+        );
         hook.setPool(pool);
         assertEq(pool.totalSupply(), 1e24, "read");
         pool.transfer(holder, 1e20);

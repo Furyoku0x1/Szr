@@ -68,6 +68,9 @@ contract IndexBalancerQuietTest is BalancerWorld {
     /// A call before that dropped a refusing Metric venue leaves no record, though its last
     /// plan found nothing: two plans before the swap, one after it.
     function testNoSkipAfterADroppedVenue() public {
+        address[] memory list = new address[](2);
+        (list[0], list[1]) = token < unit ? (token, unit) : (unit, token);
+        pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         MockBinPool venue = _metricVenue(token, unit, 1.06e18, 2000e18, true);
         venue.setSwitches(0, false, true, false);
         _attachRoutes(pool, unit, token, _metricRoutes(address(venue)), 1e15, 0);

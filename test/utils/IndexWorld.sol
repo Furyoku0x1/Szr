@@ -281,12 +281,30 @@ contract MockIndexHook is IIndexHook {
 }
 
 /// @notice Deploys the factory, sorted test tokens and started pools.
+/// @dev Writes one new storage slot, to tell the two rule sets apart.
+contract RuleProbe {
+    uint256 public stored;
+
+    function write() external {
+        stored = 1;
+    }
+}
+
 contract IndexWorld is Test {
     IndexManager internal liquidity;
     IndexPoolFactory internal factory;
     address internal protocol = makeAddr("protocol");
     uint256 internal constant FEE = 3e15; // 0.3%
     uint256 internal constant FAR = type(uint256).max;
+
+    /// Whether the tests run under Amsterdam's gas rules, read from what a new storage slot
+    /// costs (about 48,000 today, 131,000 under EIP-8037), never from the profile's name.
+    function _isAmsterdam() internal returns (bool) {
+        RuleProbe probe = new RuleProbe();
+        uint256 before = gasleft();
+        probe.write();
+        return before - gasleft() > 100_000;
+    }
 
     function setUp() public virtual {
         liquidity = new IndexManager();

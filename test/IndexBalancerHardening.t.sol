@@ -152,7 +152,7 @@ contract IndexBalancerHardeningTest is BalancerWorld {
     function testMetricReadingZeroIsDroppedForTheFallback() public {
         address[] memory list = _two(18, 18);
         (address first, address second) = (list[0], list[1]);
-        IndexPool other = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        IndexPool other = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         MockBinPool metric = _metricVenue(first, unit, 1.06e18, 2000e18, true);
         PoolKey memory fallback_ = _venue(first, unit, 1.05e18, DEEP, 3000);
         IndexBalancerState.Route[] memory routes = new IndexBalancerState.Route[](2);

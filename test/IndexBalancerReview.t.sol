@@ -119,7 +119,7 @@ contract IndexBalancerReviewTest is BalancerWorld {
         (IndexPool bait, address baitToken, address baitUnit) = _baitPool();
         caller.set(address(victim), _victimSwap(address(caller)), address(0));
         vm.recordLogs();
-        uint256 profit = balancer.balance{ gas: 30_000_000 }(address(bait), baitToken, baitUnit);
+        uint256 profit = balancer.balance{ gas: 40_000_000 }(address(bait), baitToken, baitUnit);
         assertTrue(caller.called(), "the attacker was called mid-cycle");
         assertFalse(caller.ok(), "its swap failed");
         assertEq(bytes4(caller.result()), IndexPool.HookBlocked.selector, "blocked");
@@ -141,7 +141,7 @@ contract IndexBalancerReviewTest is BalancerWorld {
                 ? abi.encodeCall(IndexBalancer.afterSwap, (address(caller), unit, token, 1, 1))
                 : abi.encodeCall(IndexBalancer.balance, (address(victim), token, unit));
             caller.set(address(balancer), call, run == 0 ? address(victim) : address(0));
-            balancer.balance{ gas: 30_000_000 }(address(bait), baitToken, baitUnit);
+            balancer.balance{ gas: 40_000_000 }(address(bait), baitToken, baitUnit);
             assertTrue(caller.called(), "called mid-cycle");
             assertTrue(caller.ok(), "returned");
             vm.revertToState(snapshot);
@@ -157,7 +157,7 @@ contract IndexBalancerReviewTest is BalancerWorld {
         _attachRoutes(own, list[1], list[0], _metricRoutes(address(metric)), 1e15, 0);
         caller.set(address(victim), _victimSwap(address(caller)), address(0));
         metric.setExtension(address(caller), abi.encodeCall(Caller.go, ()));
-        balancer.balance{ gas: 30_000_000 }(address(own), list[0], list[1]);
+        balancer.balance{ gas: 40_000_000 }(address(own), list[0], list[1]);
         assertTrue(caller.called(), "the extension ran mid-cycle");
         assertEq(bytes4(caller.result()), IndexPool.HookBlocked.selector, "blocked");
     }

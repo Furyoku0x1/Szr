@@ -56,6 +56,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     uint256 internal constant Q96 = V4Read.Q96;
     /// @dev The most Metric venues one call drops: every one a pair can have.
     uint256 internal constant MAX_DROPS = 2 * MAX_VENUES;
+    /// @dev Stands in `refusedPair` once a refusal of the call was not quick.
+    bytes32 internal constant NOT_QUICK = bytes32(type(uint256).max);
     uint256 internal constant ENTERED_SLOT = uint256(keccak256("IndexBalancer.entered"));
     /// @dev Who called: a keeper through `balance`, or the pool before or after a swap.
     uint256 internal constant KEEPER = 0;
@@ -82,8 +84,10 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// with (zero for any other swap). The cycle's second Metric venue, when a Metric-first
     /// cycle has one. And the tag the balancer's own `Lost` carries out of a Metric call:
     /// written before the call, so it survives the call's revert, and unseen by the Metric
-    /// pool, which cannot read this contract's transient storage. Only a revert carrying it
-    /// is taken for the size losing; any other answer from inside Metric's call is Metric's.
+    /// pool, which cannot read this contract's transient storage (it can learn the tag by
+    /// probing the callback, which is worth it only for the set-aside of its own candidate).
+    /// Only a revert carrying it is taken for the size losing; any other answer from inside
+    /// Metric's call is Metric's.
     uint256 internal transient metricHeld;
     address internal transient metricInner;
     bytes32 internal transient lostTag;
@@ -374,7 +378,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         }
         // A keeper chooses its gas, so its failures set nothing aside, as with the arbitrage
         // hook's `arb`: otherwise a starved call could switch a pair off for swappers.
-        if (!aside) return (0, drained, address(0));
+        if (!aside) return (0, drained, _unwitnessed(cycle, drained));
         if (kind == KEEPER) return (0, false, address(0));
         _setAside(cycle, width);
     }
@@ -399,12 +403,18 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     }
 
     /// @dev The `take` of a cycle that paid if it spent all one cycle may, else zero: the
-    /// whole gap was more than `_mostTaken`, or the size it spent was that.
+    /// whole gap was more than the most one cycle takes, or the size it spent was that.
     function _capped(Cycle memory cycle) internal pure returns (address) {
-        uint256 most = _mostTaken(cycle);
+        uint256 most = cycle.most;
         if (most == 0) return address(0);
         if (cycle.spend >= most) return cycle.take;
-        return _gapTaken(cycle) >= most ? cycle.take : address(0);
+        return cycle.gap >= most ? cycle.take : address(0);
+    }
+
+    /// @dev What of `take` closes the whole gap in the index pool alone, no more than the
+    /// most one cycle takes; both figured by the planner with the plan.
+    function _whole(Cycle memory cycle) internal pure returns (uint256) {
+        return cycle.gap > cycle.most ? cycle.most : cycle.gap;
     }
 
     /// @dev A pair whose Metric venue would not trade earlier this call, and whose token has
@@ -414,6 +424,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         bytes32 pair = refusedPair;
         if (pair == bytes32(0)) return;
         refusedPair = bytes32(0);
+        if (pair == NOT_QUICK) return;
         if (kind == KEEPER) return;
         uint256[] storage routes = live[pool][refusedToken];
         for (uint256 index; index < routes.length; index++) {
@@ -421,14 +432,15 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             if (word & METRIC_FLAG == 0) return;
             if (!_skipped(skip, address(uint160(word)))) return;
         }
-        benches[pair] = Bench(uint64(block.timestamp + BENCH_TIME), uint192(refusedWidth));
+        benches[pair] = Bench(_benchEnd(pool), uint192(refusedWidth));
         emit SetAside(pool, address(0), address(0), refusedWidth);
     }
 
     /// @dev A round whose Metric venue `failed` would not trade: `_try` takes only the
     /// cycle's own venues as refusing, so a token cannot name another. The first this call is
-    /// recorded for `_asideRefused`. A venue of the cycle's own that refused `quick`ly,
-    /// leaving most of its stipend, so not for want of gas, sets the cycle's candidate aside,
+    /// recorded for `_asideRefused`, unless a refusal was not quick (`NOT_QUICK`). A venue of
+    /// the cycle's own that refused `quick`ly (`_quick`: given a full try's gas and under
+    /// half used), so not for want of gas, sets the cycle's candidate aside,
     /// as failed tries do, so that the swaps after this one do not size and try it again; it
     /// is still dropped for the rest of this call. Never on a keeper's call.
     function _refusal(
@@ -438,12 +450,17 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         address failed,
         bool quick
     ) internal {
+        // A refusal that was not quick may have been starved: the pair is not set aside for
+        // want of any venue this call, whatever the others were.
+        if (!quick) {
+            refusedPair = NOT_QUICK;
+            return;
+        }
         if (refusedPair == bytes32(0)) {
             refusedPair = keccak256(abi.encode(cycle.pool, cycle.pay, cycle.take));
             refusedWidth = width;
             refusedToken = failed == cycle.sellPool ? cycle.take : cycle.pay;
         }
-        if (!quick) return;
         if (kind == KEEPER) return;
         if (failed != cycle.sellPool) {
             if (failed != cycle.buyPool) return;
@@ -451,13 +468,42 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         _setAside(cycle, width);
     }
 
+    /// @dev A first round whose tries failed with nothing the balancer saw, the pool manager
+    /// not short, and a Metric venue in the cycle: that venue, the pool of the cycle's first
+    /// trade if it is on Metric, else its Metric buy pool, is dropped for the rest of the call
+    /// as a refusal that was not quick is, nothing set aside, on a keeper's call too, so that
+    /// the pair's other venues are planned next instead of the same candidate on every call.
+    /// The drops are bounded by `MAX_DROPS`, and no cycle has paid yet in a first round.
+    function _unwitnessed(Cycle memory cycle, bool drained) internal returns (address drop) {
+        if (drained) return address(0);
+        // A zero whole gap: not the same as "no try was made". A non-zero first size is still
+        // tried once, and too little budget for any try still drops the Metric pool, which
+        // is harmless.
+        if (_whole(cycle) == 0) return address(0);
+        drop = _firstPool(cycle);
+        if (drop == address(0)) drop = cycle.buyPool;
+        if (drop != address(0)) refusedPair = NOT_QUICK;
+    }
+
     /// @dev Sets aside the cycle's candidate, its two venues, not the pair: a venue whose
     /// cycles fail does not keep the pair from its other venues.
     function _setAside(Cycle memory cycle, uint256 width) internal {
         bytes32 key =
             _candidateKey(cycle.pool, cycle.pay, cycle.take, cycle.sellRoute, cycle.buyRoute);
-        benches[key] = Bench(uint64(block.timestamp + BENCH_TIME), uint192(width));
+        benches[key] = Bench(_benchEnd(cycle.pool), uint192(width));
         emit SetAside(cycle.pool, cycle.pay, cycle.take, width);
+    }
+
+    /// @dev When a bench written now ends: `BENCH_TIME` from now, or the start of the pool's
+    /// next outflow window if that is sooner, so that a token a failed cycle left at its
+    /// floor is tried again as the window rolls over and its new allowance is not left to
+    /// whoever else is there. The pool's own window length and arithmetic: its window is
+    /// `timestamp / OUTFLOW_WINDOW`.
+    function _benchEnd(address pool) internal view returns (uint64) {
+        uint256 length = IndexPool(pool).OUTFLOW_WINDOW();
+        uint256 boundary = (block.timestamp / length + 1) * length;
+        uint256 until = block.timestamp + BENCH_TIME;
+        return uint64(until < boundary ? until : boundary);
     }
 
     function _balanced(Cycle memory cycle, uint256 profit) internal returns (uint256) {
@@ -530,7 +576,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         // this size lost (Low-1).
         uint256 held = metricHeld;
         if (held != 0) {
-            if (uint256(owed) > held) revert Lost(tag);
+            if (uint256(owed) > held) revert Lost(~tag);
         }
         if (data.length != 0) {
             if (keccak256(data) != metricHash) revert NotMetric();
@@ -542,7 +588,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             } catch {
                 _reraiseInner(abi.decode(data, (Cycle)).buyPool, tag);
             }
-            if (metricReceived <= uint256(owed)) revert Lost(tag);
+            if (metricReceived <= uint256(owed)) revert Lost(~tag);
         }
         SafeTransferLib.safeTransfer(input, msg.sender, uint256(owed));
     }
@@ -564,8 +610,10 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         return _onward(cycle, amount, true);
     }
 
-    /// @dev A failure inside a Metric-first cycle's own work is the size losing (`Lost`),
-    /// unless it was the cycle's second Metric venue refusing, which is passed on as that.
+    /// @dev A failure inside a Metric-first cycle's own work, `carry` failing for any reason,
+    /// an out-of-gas included, is `Lost(tag)`: not certain, since it is not the size losing
+    /// (the two sites that are raise `Lost(~tag)`). The cycle's second Metric venue refusing
+    /// is passed on as that.
     function _reraiseInner(address inner, bytes32 tag) internal pure {
         if (inner != address(0)) {
             if (_revertedWith(MetricFailed.selector, 36)) {
@@ -635,13 +683,16 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (payer == address(0)) return (address(0), false, false);
         // Unlocked, the payment is settled in the caller's name; one the pool manager will
         // not settle (more than it can count) blocks, as one that cannot be sent back does.
+        // Locked, it is sent back in an unlock of its own, given `RELEASE_GAS` and no more:
+        // a payer whose token spends the gas of its receiver's transfer fails it, and is
+        // blocked, rather than burning the allowance of a search it would then skip.
         if (poolManager.isUnlocked()) {
             try poolManager.settleFor(payer) { }
             catch {
                 return (address(0), false, true);
             }
         } else {
-            try poolManager.unlock(abi.encode(RELEASE, synced, payer)) { }
+            try poolManager.unlock{ gas: RELEASE_GAS }(abi.encode(RELEASE, synced, payer)) { }
             catch {
                 return (address(0), false, true);
             }
@@ -658,13 +709,14 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// gap, a half, a quarter and an eighth. Cut short with a seed, marked in `spend`: sizes
     /// spread from twice the seed to the whole gap, smallest first. Cut short with no seed:
     /// the fractions, smallest first. Each try is a call that is undone unless it pays, in
-    /// the manner of the arbitrage hook's `_attempt`. `aside` is false when the failure may
-    /// have been for want of gas. A pool manager that could not pay what it owed stops the
-    /// tries, as no smaller size changes that; so does a Metric pool that would not trade.
+    /// the manner of the arbitrage hook's `_attempt`. `aside` is true only when every try
+    /// failed and at least one was certain and none was anything else (`_try`). A pool
+    /// manager that could not pay what it owed stops the tries, as no smaller size changes
+    /// that; so does a Metric pool that would not trade.
     /// Both are recorded in `lastDrained` and `lastRefused`.
     function _tries(Cycle memory cycle) internal returns (uint256, bool aside) {
         if (cycle.spend & SEED != 0) {
-            return _rising(cycle, _spread(cycle, cycle.spend & ~SEED));
+            return _rising(cycle, sizer.spread(_whole(cycle), cycle.spend & ~SEED));
         }
         uint256 whole = _whole(cycle);
         uint256 first = cycle.spend;
@@ -674,7 +726,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         uint256 total = gasleft() > END_GAS ? gasleft() - END_GAS : 0;
         uint256 budget = total;
         bool smallest;
-        aside = true;
+        // 1 once a try was certain, 2 once one was not.
+        uint256 seen;
         for (uint256 number; number < TRIES; number++) {
             if (budget < ATTEMPT_GAS) return (0, false);
             uint256 amount = number == 0 ? first : whole >> (number - 1);
@@ -687,50 +740,22 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             uint256 stipend = budget < total / 2 ? budget : total / 2;
             cycle.spend = amount;
             uint256 available = gasleft();
-            uint256 profit = _try(cycle, stipend);
+            (uint256 profit, bool sure) = _try(cycle, stipend);
             if (profit != 0) return (profit, false);
             uint256 used = available - gasleft();
             if (lastDrained) return (0, false);
-            // A refusal is the venue's own only if it left most of the stipend: one that ran
-            // out of gas several frames down can leave more than the 16th a failed try may.
-            if (lastRefused != address(0)) return (0, used < stipend / 2);
+            if (lastRefused != address(0)) return (0, _quick(used, stipend));
+            seen |= sure ? 1 : 2;
+            // Scheduling reads `used`, which a chain may understate (see `_rising`): it can
+            // try a size it would have skipped, and the budget bounds that.
             budget = used < budget ? budget - used : 0;
             // A try that ran out of gas deep down leaves each frame above it a 64th, so it
-            // used most but not all of its stipend. Any such try, the last on what is left of
-            // the budget included, may have failed for want of gas: nothing is set aside.
+            // used most but not all of its stipend: after one that had a full share, only
+            // the smallest is tried. This decides what is tried, never what is set aside.
             if (used < stipend - stipend / 16) continue;
-            aside = false;
-            // After one that had a full share, only the smallest is tried.
             if (stipend == total / 2) smallest = true;
         }
-        return (0, aside);
-    }
-
-    /// @dev Four sizes spread evenly by ratio from twice a cut-short walk's size up to the
-    /// whole gap: the walk stopped short of the best size, so the best lies above it, but how
-    /// far above it the walk cannot say.
-    function _spread(Cycle memory cycle, uint256 seed)
-        internal
-        pure
-        returns (uint256[4] memory sizes)
-    {
-        uint256 whole = _whole(cycle);
-        sizes[3] = whole;
-        // Twice the seed at least the whole: the whole alone. Checked before doubling, so
-        // the doubling cannot overflow.
-        if (seed > whole / 2) return sizes;
-        uint256 low = seed * 2;
-        if (low == 0) return sizes;
-        uint256 ratio = FixedPointMathLib.cbrtWad(FixedPointMathLib.fullMulDiv(whole, WAD, low));
-        sizes[0] = low;
-        sizes[1] = FixedPointMathLib.fullMulDiv(low, ratio, WAD);
-        sizes[2] = FixedPointMathLib.fullMulDiv(sizes[1], ratio, WAD);
-        // Rounding may move a size a wei past its neighbour: they stay in order, and none is
-        // above the whole.
-        if (sizes[1] < low) sizes[1] = low;
-        if (sizes[2] < sizes[1]) sizes[2] = sizes[1];
-        if (sizes[1] > whole) sizes[1] = whole;
-        if (sizes[2] > whole) sizes[2] = whole;
+        return (0, seen == 1);
     }
 
     /// @dev `sizes`, smallest first, each a call undone unless it pays, a size equal to the
@@ -743,6 +768,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         uint256 total = gasleft() > END_GAS ? gasleft() - END_GAS : 0;
         uint256 budget = total;
         uint256 last;
+        // Only what the balancer itself saw sets a candidate aside (`_try`): a failed try
+        // sets it aside only if it was certain, and any try that was not, whatever its
+        // reason, keeps it from being set aside. Under EIP-8037 a frame that reverts is
+        // handed its state gas back, so `used` of a try that ran out of gas deep down can be
+        // far under its stipend: it is read here for scheduling only.
+        // 1 once a try was certain, 2 once one was not.
+        uint256 seen;
         for (uint256 index; index < sizes.length; index++) {
             if (budget < ATTEMPT_GAS) return (0, false);
             uint256 amount = sizes[index];
@@ -752,23 +784,34 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             uint256 stipend = budget < total / 2 ? budget : total / 2;
             cycle.spend = amount;
             uint256 available = gasleft();
-            uint256 profit = _try(cycle, stipend);
+            (uint256 profit, bool sure) = _try(cycle, stipend);
             if (profit != 0) return (profit, false);
             uint256 used = available - gasleft();
             if (lastDrained) return (0, false);
-            if (lastRefused != address(0)) return (0, used < stipend / 2);
+            if (lastRefused != address(0)) return (0, _quick(used, stipend));
+            seen |= sure ? 1 : 2;
             budget = used < budget ? budget - used : 0;
             if (used >= stipend - stipend / 16) return (0, false);
         }
-        return (0, true);
+        return (0, seen == 1);
+    }
+
+    /// @dev Whether a refusal was the venue's own and not for want of gas. `_reraiseMetric`
+    /// names the venue for any failure inside its call, an out-of-gas included, so this is
+    /// the one place gas is asked about: the refused try was given `FULL_TRY_GAS` and used
+    /// under half its stipend (one that ran out several frames down can leave more than the
+    /// 16th a failed try may).
+    function _quick(uint256 used, uint256 stipend) internal pure returns (bool) {
+        if (stipend < FULL_TRY_GAS) return false;
+        return used < stipend / 2;
     }
 
     /// @dev One try, undone unless it pays. A pool manager short of what it owes, or a
     /// Metric pool that would not trade, is recorded for the round.
-    function _try(Cycle memory cycle, uint256 stipend) internal returns (uint256) {
+    function _try(Cycle memory cycle, uint256 stipend) internal returns (uint256, bool) {
         try this.attempt{ gas: stipend }(cycle) returns (uint256 profit, uint256 spent) {
             cycle.spend = spent;
-            return profit;
+            return (profit, false);
         } catch {
             if (_drained()) lastDrained = true;
             // A token could revert with any name: only the cycle's own Metric venues are
@@ -778,7 +821,18 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
                 if (named != cycle.buyPool) named = address(0);
             }
             lastRefused = named;
-            return 0;
+            // Certain: the balancer raised it itself in the try's own frames, so it cannot be
+            // an out-of-gas. `Unprofitable`: the size lost after its legs returned (a Metric
+            // sold size's loss arrives as it, `_reraiseMetric`). `Incomplete`: a v4 venue
+            // filled less than asked, or an amount was past what Metric takes; one raised
+            // inside a Metric call arrives as `MetricFailed`. `OutflowLimit`: the index pool
+            // computed from its own balances that the size would take a token below its
+            // floor, a figure no gas changes. Any other failure may hide an out-of-gas, in a
+            // wrapper that did not look into what it called.
+            bool sure = _revertedWith(Unprofitable.selector, 4);
+            if (!sure) sure = _revertedWith(Incomplete.selector, 4);
+            if (!sure) sure = _revertedWith(IndexPool.OutflowLimit.selector, 4);
+            return (0, sure);
         }
     }
 
@@ -921,6 +975,8 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         if (metricPool != address(0)) revert MetricFailed(pool);
         if (paid <= 0) revert MetricFailed(pool);
         if (got >= 0) revert MetricFailed(pool);
+        // Negating the most negative amount would panic, and a panic is no refusal.
+        if (got == type(int128).min) revert MetricFailed(pool);
         if (exactOut) {
             if (got != -specified) revert MetricFailed(pool);
             return uint256(uint128(paid));
@@ -964,7 +1020,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// ever reach the caller as `Drained`.
     function _reraiseMetric(address pool, address inner) internal view {
         if (_revertedWith(Lost.selector, 36)) {
-            if (_word() == lostTag) revert Lost(lostTag);
+            bytes32 word = _word();
+            if (word == lostTag) revert Lost(lostTag);
+            // The size lost after its legs returned: certain, the balancer saw it (the
+            // value is derived from the tag, which the Metric pool cannot read from this
+            // contract's storage; it could learn it by probing the callback, which is worth
+            // only its own candidate's set-aside).
+            if (word == ~lostTag) revert Unprofitable();
         }
         if (inner != address(0)) {
             if (_revertedWith(MetricFailed.selector, 36)) {
@@ -1044,39 +1106,6 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             }
         }
         return abi.decode(data, (Cycle, uint256, uint256, bool));
-    }
-
-    /// @dev What of `take` closes the whole gap in the index pool alone, as the cycle's
-    /// input: paying in `pay` raises the pool's price of `take` by
-    /// `(balanceTake / balanceTake') ^ ((wTake + wPay) / wPay)`. No more than `_mostTaken`.
-    function _whole(Cycle memory cycle) internal pure returns (uint256 amount) {
-        amount = _gapTaken(cycle);
-        uint256 most = _mostTaken(cycle);
-        if (amount > most) amount = most;
-    }
-
-    /// @dev `_whole` before it is held to `_mostTaken`.
-    function _gapTaken(Cycle memory cycle) internal pure returns (uint256) {
-        uint256 wide = WAD + cycle.edge;
-        uint256 ratio = FixedPointMathLib.fullMulDiv(wide, wide, WAD);
-        uint256 exponent = FixedPointMathLib.fullMulDiv(
-            cycle.weightPay, WAD, cycle.weightTake + cycle.weightPay
-        );
-        uint256 grown = uint256(FixedPointMathLib.powWad(int256(ratio), int256(exponent)));
-        if (grown <= WAD) return 0;
-        return FixedPointMathLib.fullMulDiv(cycle.balanceTake, grown - WAD, grown);
-    }
-
-    /// @dev What the pool pays out of `take` for `IndexCycle._most` of `pay`, the most one
-    /// cycle puts in: the same limit counted at the cycle's start.
-    function _mostTaken(Cycle memory cycle) internal pure returns (uint256) {
-        uint256 most = IndexCycle._most(cycle);
-        uint256 base =
-            FixedPointMathLib.fullMulDiv(cycle.balancePay, WAD, cycle.balancePay + most);
-        uint256 exponent = FixedPointMathLib.fullMulDiv(cycle.weightPay, WAD, cycle.weightTake);
-        uint256 kept = uint256(FixedPointMathLib.powWad(int256(base), int256(exponent)));
-        if (kept >= WAD) return 0;
-        return FixedPointMathLib.fullMulDiv(cycle.balanceTake, WAD - kept, WAD);
     }
 
     /// @dev The Metric pool named by the last try's `MetricFailed`, or zero. Only the first

@@ -27,16 +27,21 @@ contract DeployIndexPositions is Script {
     error MissingLiquidity();
     error MissingMetricFactory();
     error MissingIndexFactory();
+    error WrongLiquidity();
 
     function run()
         external
         returns (IndexPositions positions, IndexLiquidityExtension extension)
     {
+        // `INDEX_POOL_FACTORY`, the name the other scripts use; `INDEX_FACTORY` only where
+        // that is unset or zero (the fallback is not read otherwise).
+        address factory = vm.envOr("INDEX_POOL_FACTORY", address(0));
+        if (factory == address(0)) factory = vm.envAddress("INDEX_FACTORY");
         return run(
             Config(
                 Liquidity(vm.envAddress("LIQUIDITY")),
                 IMetricFactory(vm.envOr("METRIC_FACTORY", METRIC_FACTORY)),
-                IndexPoolFactory(vm.envAddress("INDEX_FACTORY"))
+                IndexPoolFactory(factory)
             )
         );
     }
@@ -49,6 +54,10 @@ contract DeployIndexPositions is Script {
         if (address(config.liquidity).code.length == 0) revert MissingLiquidity();
         if (address(config.metricFactory).code.length == 0) revert MissingMetricFactory();
         if (address(config.indexFactory).code.length == 0) revert MissingIndexFactory();
+        // The factory must be the one of the Liquidity these are deployed against.
+        if (address(config.indexFactory.liquidity()) != address(config.liquidity)) {
+            revert WrongLiquidity();
+        }
         vm.startBroadcast();
         positions =
             new IndexPositions(config.liquidity.poolManager(), address(config.indexFactory));

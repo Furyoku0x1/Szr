@@ -22,7 +22,7 @@ contract IndexBalancerMetricTest is BalancerWorld {
         super.setUp();
         address[] memory list = _two(18, 18);
         (token, unit) = (list[0], list[1]);
-        pool = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
     }
 
     function _metricOnly(uint256 price) internal returns (MockBinPool venue) {

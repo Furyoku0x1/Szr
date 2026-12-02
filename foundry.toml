@@ -16,7 +16,8 @@ remappings = [
 ]
 fs_permissions = [
     { access = "read", path = "./out" },
-    { access = "read", path = "./test/fixtures" },
+    { access = "read-write", path = "./test/fixtures" },
+    { access = "read-write", path = "./test/data" },
 ]
 code_size_limit = 131072
 
@@ -27,6 +28,21 @@ runs = 256
 runs = 128
 depth = 64
 fail_on_revert = true
+
+# The balancer under Ethereum Amsterdam's gas rules (docs/specs/index-balancer-amsterdam.md).
+# Its own build directories, so the two rule sets never overwrite each other.
+[profile.amsterdam]
+out = "out-amsterdam"
+cache_path = "cache-amsterdam"
+evm_version = "amsterdam"
+# Pool creation costs about 26M gas here (state gas for the deployed code), and sweeps
+# that make a pool per step and revert to a snapshot do not get their gas back.
+gas_limit = 9223372036854775807
+fs_permissions = [
+    { access = "read", path = "./out-amsterdam" },
+    { access = "read-write", path = "./test/fixtures" },
+    { access = "read-write", path = "./test/data" },
+]
 
 [fmt]
 line_length = 96

@@ -20,8 +20,8 @@ contract OtherErrorHook {
 contract IndexPoolGapsHooksTest is IndexWorld {
     uint32 internal constant GAS = 1_000_000;
     /// What the first check asks, from the spec's figures: both hook calls at `GAS × 64 /
-    /// 63 + 10,000` each, and 450,000 for the swap.
-    uint256 internal constant FIRST_CHECK = 2 * (uint256(GAS) * 64 / 63 + 10_000) + 450_000;
+    /// 63 + 10,000` each, and 1,400,000 for the swap.
+    uint256 internal constant FIRST_CHECK = 2 * (uint256(GAS) * 64 / 63 + 10_000) + 1_400_000;
 
     function _hooked(MockIndexHook.Mode mode)
         internal

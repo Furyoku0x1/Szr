@@ -181,15 +181,38 @@ contract IndexBalancerSafetyTest is BalancerWorld {
     /// one try's cost, tried again when the gap doubles, and again after the time.
     function testPairWhoseTriesFailIsSetAside() public {
         _gapped(1.02e18, 1e22, 0);
-        // A fee on transfer makes every cycle fail: the balancer is paid less than the pool
-        // sent. The trader's own swap goes on.
+        // A fee on transfer is not something the balancer saw (`docs/specs/index-balancer-
+        // amsterdam.md`, Tier C): nothing is set aside, and every swap pays its failed tries
+        // again within the allowance.
         IndexToken(token).setFee(100);
         vm.recordLogs();
         _swap(pool, unit, token, 1e18, true);
         assertEq(_assertInvariants(pool), 0, "every try failed");
+        (uint64 none,) = balancer.benchedPair(address(pool), unit, token);
+        assertEq(none, 0, "nothing set aside");
+        uint256 before = gasleft();
+        assertEq(balancer.balance(address(pool), token, unit), 0, "tried again, failed");
+        console.log("a failing call, tried again", before - gasleft());
+        IndexToken(token).setFee(0);
+        _assertClean(pool);
+    }
+
+    /// What a set-aside does, driven by a failure the balancer saw: the index pool returns
+    /// too little in every try, the size loses after its legs returned. The candidate is
+    /// set aside by the call before a swap; a call after it costs less than one try; the gap
+    /// more than doubling, or `BENCH_TIME` passing, has it tried at once.
+    function testACertainFailureSetsTheCandidateAsideAndItIsEscaped() public {
+        _gapped(1.02e18, 1e22, 0);
+        vm.mockCall(
+            address(pool),
+            abi.encodeWithSelector(IndexPool.swap.selector),
+            abi.encode(uint256(1), uint256(1))
+        );
+        vm.prank(address(pool));
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), unit, token);
         (uint64 until, uint192 failed) = balancer.benchedPair(address(pool), unit, token);
         assertEq(until, block.timestamp + 3 minutes, "set aside");
-        IndexToken(token).setFee(0);
+        vm.clearMockedCalls();
         uint256 snapshot = vm.snapshotState();
         uint256 before = gasleft();
         assertEq(balancer.balance(address(pool), token, unit), 0, "skipped");

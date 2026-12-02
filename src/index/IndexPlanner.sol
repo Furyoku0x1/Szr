@@ -10,7 +10,7 @@ import { SizingWalk } from "../arbitrage/lib/SizingWalk.sol";
 import { V4Read } from "../arbitrage/lib/V4Read.sol";
 import { IndexPool } from "./IndexPool.sol";
 import { IndexPoolFactory } from "./IndexPoolFactory.sol";
-import { Cycle, IndexSizer } from "./IndexSizer.sol";
+import { Cycle, IndexCycle, IndexSizer } from "./IndexSizer.sol";
 import { IndexMetric } from "./IndexMetric.sol";
 import { IndexBalancerState } from "./IndexBalancerState.sol";
 
@@ -126,11 +126,23 @@ contract IndexPlanner is IndexBalancerState {
         _choose(search);
         if (search.short) return (cycle, 0, 0, true);
         if (search.chosen.pool != address(0)) {
-            return (search.chosen, search.width, search.amount, false);
+            return (_figured(search.chosen), search.width, search.amount, false);
         }
-        if (search.cut.pool != address(0)) return (search.cut, search.cutWidth, 0, false);
+        if (search.cut.pool != address(0)) {
+            return (_figured(search.cut), search.cutWidth, 0, false);
+        }
         if (search.listed != 0) return (cycle, 0, 0, false);
-        return (cycle, _orient(cycle, search.bestA, search.bestB), 0, false);
+        uint256 reading = _orient(cycle, search.bestA, search.bestB);
+        if (reading != 0) _figured(cycle);
+        return (cycle, reading, 0, false);
+    }
+
+    /// @dev The limits of a cycle that is to be tried, kept with it for the balancer: what
+    /// it may take out in one cycle, and what closes the whole gap.
+    function _figured(Cycle memory cycle) internal pure returns (Cycle memory) {
+        cycle.most = IndexCycle._mostTaken(cycle);
+        cycle.gap = IndexCycle._gapTaken(cycle);
+        return cycle;
     }
 
     /// @dev Turns a cycle laid out with `tokenA` taken out the way its gap runs, if either

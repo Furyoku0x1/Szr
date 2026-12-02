@@ -28,14 +28,17 @@ contract IndexBalancerForeignNameTest is BalancerWorld {
 
     /// The pool token's balance read by the pool manager reverts `MetricFailed` with an
     /// address of its choosing: the call before a swap plans once and sets aside what an
-    /// ordinary revert there sets aside, the candidate and not the pair.
+    /// ordinary revert there sets aside. Only what the balancer itself saw sets a candidate
+    /// aside (`docs/specs/index-balancer-amsterdam.md`, Tier C), and a token's own revert,
+    /// named or not, is not that: neither sets anything aside, and the candidate is tried
+    /// again by every swap, which costs its failed tries within the allowance.
     function testAForeignNameIsAFailedTry() public {
         bytes memory foreign =
             abi.encodeWithSelector(IndexBalancerState.MetricFailed.selector, address(0xBEEF));
         (uint64 plain, bool plainPair) = _before(abi.encodeWithSignature("Error(string)", "no"));
         (uint64 named, bool namedPair) = _before(foreign);
-        assertGt(plain, 0, "an ordinary failure sets the candidate aside");
-        assertEq(named, plain, "and so does the foreign name");
+        assertEq(plain, 0, "an ordinary failure of a token sets nothing aside");
+        assertEq(named, plain, "nor does the foreign name");
         assertFalse(plainPair, "not the pair");
         assertFalse(namedPair, "not the pair for the name");
     }

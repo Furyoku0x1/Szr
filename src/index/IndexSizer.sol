@@ -48,9 +48,13 @@ struct Cycle {
     uint256[5] buyBook;
     uint256 sellRoute;
     uint256 buyRoute;
+    uint256 most;
+    uint256 gap;
 }
 
-/// @notice What the balancer and its sizer share about a cycle's limits.
+/// @notice What the balancer and its sizer share about a cycle's limits. `most` and `gap` of
+/// a `Cycle` are `_mostTaken` and `_gapTaken` of it, figured by the planner with the plan so
+/// that the balancer, which has no room for the maths, reads them.
 library IndexCycle {
     uint256 internal constant WAD = 1e18;
     /// Of a balance, in one cycle: under the pool's 30% limits on both sides of a swap.
@@ -70,6 +74,32 @@ library IndexCycle {
         uint256 outward = FixedPointMathLib.fullMulDiv(cycle.balancePay, grown - WAD, WAD);
         if (outward < most) most = outward;
     }
+
+    /// @dev What the pool pays out of `take` for `_most` of `pay`, the most one cycle puts in:
+    /// the same limit counted at the cycle's start.
+    function _mostTaken(Cycle memory cycle) internal pure returns (uint256) {
+        uint256 most = _most(cycle);
+        uint256 base =
+            FixedPointMathLib.fullMulDiv(cycle.balancePay, WAD, cycle.balancePay + most);
+        uint256 exponent = FixedPointMathLib.fullMulDiv(cycle.weightPay, WAD, cycle.weightTake);
+        uint256 kept = uint256(FixedPointMathLib.powWad(int256(base), int256(exponent)));
+        if (kept >= WAD) return 0;
+        return FixedPointMathLib.fullMulDiv(cycle.balanceTake, WAD - kept, WAD);
+    }
+
+    /// @dev What of `take` closes the whole gap in the index pool alone, as the cycle's
+    /// input: paying in `pay` raises the pool's price of `take` by
+    /// `(balanceTake / balanceTake') ^ ((wTake + wPay) / wPay)`. Not held to `_mostTaken`.
+    function _gapTaken(Cycle memory cycle) internal pure returns (uint256) {
+        uint256 wide = WAD + cycle.edge;
+        uint256 ratio = FixedPointMathLib.fullMulDiv(wide, wide, WAD);
+        uint256 exponent = FixedPointMathLib.fullMulDiv(
+            cycle.weightPay, WAD, cycle.weightTake + cycle.weightPay
+        );
+        uint256 grown = uint256(FixedPointMathLib.powWad(int256(ratio), int256(exponent)));
+        if (grown <= WAD) return 0;
+        return FixedPointMathLib.fullMulDiv(cycle.balanceTake, grown - WAD, grown);
+    }
 }
 
 /// @notice The index balancer's sizing walk, kept apart so the balancer fits in 24,576
@@ -88,6 +118,34 @@ contract IndexSizer {
 
     constructor(IPoolManager poolManager_) {
         poolManager = poolManager_;
+    }
+
+    /// @notice Four sizes spread evenly by ratio from twice a cut-short walk's size `seed` up
+    /// to `whole`, the whole gap: the walk stopped short of the best size, so the best lies
+    /// above it, but how far above it the walk cannot say. Pure maths the balancer asks of
+    /// its sizer, which it has no room for.
+    function spread(uint256 limit, uint256 seed)
+        external
+        pure
+        returns (uint256[4] memory sizes)
+    {
+        uint256 wad = IndexCycle.WAD;
+        sizes[3] = limit;
+        // Twice the seed at least the whole: the whole alone. Checked before doubling, so
+        // the doubling cannot overflow.
+        if (seed > limit / 2) return sizes;
+        uint256 low = seed * 2;
+        if (low == 0) return sizes;
+        uint256 ratio = FixedPointMathLib.cbrtWad(FixedPointMathLib.fullMulDiv(limit, wad, low));
+        sizes[0] = low;
+        sizes[1] = FixedPointMathLib.fullMulDiv(low, ratio, wad);
+        sizes[2] = FixedPointMathLib.fullMulDiv(sizes[1], ratio, wad);
+        // Rounding may move a size a wei past its neighbour: they stay in order, and none is
+        // above the whole.
+        if (sizes[1] < low) sizes[1] = low;
+        if (sizes[2] < sizes[1]) sizes[2] = sizes[1];
+        if (sizes[1] > limit) sizes[1] = limit;
+        if (sizes[2] > limit) sizes[2] = limit;
     }
 
     /// @notice The `take` the walk finds best to sell first, held back a millionth and a

@@ -67,7 +67,7 @@ contract IndexBalancerGapsHostileTest is BalancerWorld {
     /// venue, the pair is set aside as one whose Metric venues refused.
     function testAPoolReportingNothingTakenIsDroppedInTheReorderedShape() public {
         address[] memory list = _two(18, 18);
-        IndexPool pool = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        IndexPool pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         MockBinPool metric = _metricVenue(list[0], unit, 1.03e18, 2000e18, true);
         metric.setLies(false, true, false);
         _attachRoutes(pool, unit, list[0], _metricRoutes(address(metric)), 1e15, 0);

@@ -19,10 +19,12 @@ import { IndexPlanner } from "../src/index/IndexPlanner.sol";
 /// defaults to the figure the fork tests measured. The broadcaster has no special role.
 contract DeployIndexBalancer is Script {
     /// The worst hook call measured on Robinhood Chain, 4,117,974 (both Metric venues
-    /// dropped, `test/fork/IndexBalancerMetricFork.t.sol`), plus 25%, rounded up. A swap
-    /// must then have 2 * (5.2M * 64/63 + 10,000) + 450,000 = 11,035,078 left when
+    /// dropped, `test/fork/IndexBalancerMetricFork.t.sol`), plus 25%, rounded up to 5.2M,
+    /// raised to 6,000,000 for Amsterdam's gas rules, under which the balancer's tests are
+    /// held in full only from there (`docs/specs/index-balancer-amsterdam.md`, Tier G). A
+    /// swap must then have 2 * (6M * 64/63 + 10,000) + 1,400,000 = 13,610,476 left when
     /// `IndexPool.swap` checks it (`callGas` twice plus `SWAP_GAS`).
-    uint32 public constant HOOK_GAS = 5_200_000;
+    uint32 public constant HOOK_GAS = 6_000_000;
 
     error MissingPoolManager();
     error MissingFactory();

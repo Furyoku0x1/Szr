@@ -9,7 +9,14 @@ import { IndexToken, IndexWorld, MockIndexHook } from "./utils/IndexWorld.sol";
 
 contract IndexPoolHooksTest is IndexWorld {
     address internal alice = makeAddr("alice");
-    uint32 internal constant GAS = 1_000_000;
+    /// The mock hook'"'"'s allowance: its own storage writes are state gas under Amsterdam, so
+    /// 1,000,000 is spent before it can do what a test asks; 4,000,000 is not.
+    uint32 internal GAS = 1_000_000;
+
+    function setUp() public override {
+        super.setUp();
+        if (_isAmsterdam()) GAS = 4_000_000;
+    }
 
     // ---------------------------------------------------------------- factory
 
@@ -338,8 +345,8 @@ contract IndexPoolHooksTest is IndexWorld {
     function testGasRuleWhenTheCheckBeforeAfterSwapDecides() public {
         (IndexPool pool, MockIndexHook hook) = _hooked(MockIndexHook.Mode.BurnBefore);
         address[] memory list = pool.tokens();
-        IndexToken(list[0]).setTransferBurn(250_000);
-        IndexToken(list[1]).setTransferBurn(250_000);
+        IndexToken(list[0]).setTransferBurn(900_000);
+        IndexToken(list[1]).setTransferBurn(900_000);
         bytes memory data = abi.encodeCall(
             IndexPool.swap, (list[0], list[1], 1e18, true, 0, address(this), FAR)
         );

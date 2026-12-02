@@ -321,7 +321,10 @@ contract IndexBalancerMetricForkTest is IndexBalancerForkBase {
         console.log("worst failure, with both Metric venues dropped", used);
         uint256 hookGas = (used * 125 / 100 + 99_999) / 100_000 * 100_000;
         console.log("recommended hookGas (worst plus 25%, rounded up)", hookGas);
-        console.log("least gas a swap must carry", 2 * hookGas * 64 / 63 + 470_000);
-        assertLt(2 * hookGas * 64 / 63 + 470_000, 32_000_000, "fits the chain's 32M");
+        // The pool's own check: both hook calls (`hookGas * 64 / 63` and its call overhead)
+        // and the swap's reserve, `SWAP_GAS`, read from the pool.
+        uint256 carry = 2 * (hookGas * 64 / 63 + pool.HOOK_CALL_GAS()) + pool.SWAP_GAS();
+        console.log("least gas a swap must carry", carry);
+        assertLt(carry, 32_000_000, "fits the chain's 32M");
     }
 }

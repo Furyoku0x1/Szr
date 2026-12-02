@@ -9,6 +9,7 @@ import { PoolSwapTest } from "v4-core/test/PoolSwapTest.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { Currency } from "v4-core/types/Currency.sol";
 import { IndexPool } from "../../src/index/IndexPool.sol";
+import { IndexSizer } from "../../src/index/IndexSizer.sol";
 import { IndexBalancerForkBase } from "./IndexBalancerForkBase.sol";
 
 /// @dev The balancer against real Robinhood stock pools: what it captures of a gap, and what
@@ -103,9 +104,11 @@ contract IndexBalancerForkTest is IndexBalancerForkBase {
         return int256(IERC20(USDG).balanceOf(attacker)) - int256(cash);
     }
 
-    /// The bench window. The tries are made to fail (every pool-manager swap reverts, by a
-    /// mocked call: what a real attacker would need to do this is not reproduced) while NVDA
-    /// is 2% dear on its venue, which sets the pair aside. Inside the three minutes the same
+    /// The bench window. The tries are made to fail certain, the failure the balancer itself
+    /// sees (a minimum profit no size reaches, the walk mocked to promise one, so every try
+    /// loses after its legs returned: `Unprofitable`; what a real attacker would need to do
+    /// this is not reproduced) while NVDA is 2% dear on its venue, which sets the pair aside.
+    /// Inside the three minutes the same
     /// real gap, under twice the failed one, is taken by the attacker; the same trade with no
     /// pair set aside is the baseline. Raw USDG.
     function testBenchWindow() public onlyFork {
@@ -123,7 +126,9 @@ contract IndexBalancerForkTest is IndexBalancerForkBase {
         uint256 snapshot = vm.snapshotState();
         address[] memory list = new address[](2);
         (list[0], list[1]) = (USDG, NVDA);
+        if (aside) minimumProfit = 1e30;
         IndexPool pool = _pool(list, _equalWeights(2), usd, 0, 0);
+        minimumProfit = 0;
         address mover = makeAddr("market");
         _fund(USDG, mover, 50_000_000e6);
         _pushTo(mover, NVDA, _price(NVDA) * 102 / 100);
@@ -133,8 +138,10 @@ contract IndexBalancerForkTest is IndexBalancerForkBase {
         IERC20(USDG).approve(address(pool), FAR);
         IERC20(NVDA).approve(address(swapper), FAR);
         if (aside) {
-            vm.mockCallRevert(
-                address(MANAGER), abi.encodeWithSelector(IPoolManager.swap.selector), "no"
+            vm.mockCall(
+                address(balancer.sizer()),
+                abi.encodeWithSelector(IndexSizer.size.selector),
+                abi.encode(pool.balances()[1] / 1000, uint256(1e66), false)
             );
         }
         pool.swap(USDG, NVDA, 10e6, true, 0, attacker, FAR);

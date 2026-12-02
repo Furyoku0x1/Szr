@@ -120,7 +120,9 @@ contract IndexBalancerSweepTest is BalancerWorld {
     /// 1.5M: its two pairs burn no more than that each, and the last pair is still balanced
     /// on what is left of `SWEEP_GAS`. Without the cap the first pairs take nearly all of it.
     function testAPairThatBurnsItsAllowanceDoesNotStopTheNext() public {
-        pool = _create(list, _thirds(), FEE, address(balancer), 1_500_000);
+        pool = _create(
+            list, _thirds(), FEE, address(balancer), amsterdam ? AMS_ALLOWANCE : 1_500_000
+        );
         uint256[] memory amounts = new uint256[](3);
         (amounts[0], amounts[1], amounts[2]) = (1600e18, 1200e18, 1200e18);
         for (uint256 index; index < 3; index++) {
@@ -130,12 +132,18 @@ contract IndexBalancerSweepTest is BalancerWorld {
         _venues([uint256(1.1e18), 1.05e18, 1e18]);
         IndexToken(list[0]).setReenter(address(new Spinner()), "");
         vm.recordLogs();
-        uint256 paid = balancer.sweep{ gas: SWEEP_GAS }(address(pool));
+        uint256 paid =
+            balancer.sweep{ gas: amsterdam ? AMS_SWEEP_GAS : SWEEP_GAS }(address(pool));
         assertGe(paid, 1, "a pair paid");
         assertTrue(_balanced(list[1], list[2]), "the last pair was balanced");
     }
 
     uint256 internal constant SWEEP_GAS = 7_000_000;
+    /// Under Amsterdam's rules a pair needs about 2M for its first try, so a pool's allowance
+    /// of 1.5M pays nothing; the pair that is not burnt needs an allowance of 4M (3M is not
+    /// enough) and the sweep room for two burnt pairs and that one.
+    uint32 internal constant AMS_ALLOWANCE = 4_000_000;
+    uint256 internal constant AMS_SWEEP_GAS = 16_000_000;
 
     /// Sent 150,000 gas, too little for a pair, a sweep returns zero without reverting and
     /// writes nothing to the balancer's storage.

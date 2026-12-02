@@ -124,6 +124,13 @@ contract MockBinPool is IMetricPool {
         (skipCallback, lieTaken, liePaid) = (skip, taken_, paid_);
     }
 
+    /// Set, `swap` reports `type(int128).min` paid out, which cannot be negated.
+    bool internal extreme;
+
+    function setExtreme(bool on) external {
+        extreme = on;
+    }
+
     /// Set, `swap` reverts with exactly these bytes, as a hostile pool or extension might.
     bytes public revertData;
 
@@ -258,6 +265,10 @@ contract MockBinPool is IMetricPool {
         if (liePaid) {
             if (zeroForOne) amount1 = 0;
             if (!zeroForOne) amount0 = 0;
+        }
+        if (extreme) {
+            if (zeroForOne) amount1 = type(int128).min;
+            if (!zeroForOne) amount0 = type(int128).min;
         }
         inSwap = false;
         _moved(zeroForOne, taken, paid, next);

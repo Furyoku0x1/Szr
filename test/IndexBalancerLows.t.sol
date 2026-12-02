@@ -72,7 +72,7 @@ contract IndexBalancerLowsTest is BalancerWorld {
     function _beside(address coin) internal returns (IndexPool pool, MockBinPool metric) {
         address[] memory list = new address[](2);
         (list[0], list[1]) = coin < unit ? (coin, unit) : (unit, coin);
-        pool = _hooked(list, _equal(2), _amounts(1000e18, 1000e18));
+        pool = _hookedAt(FULL_HOOK_GAS, list, _equal(2), _amounts(1000e18, 1000e18));
         metric = _metricVenue(coin, unit, 1.06e18, 2000e18, true);
         IndexBalancerState.Route[] memory both = new IndexBalancerState.Route[](2);
         both[0] = _routes(_venue(coin, unit, 1.04e18, DEEP, 3000))[0];
