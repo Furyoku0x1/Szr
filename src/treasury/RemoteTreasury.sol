@@ -3,7 +3,6 @@ pragma solidity 0.8.30;
 
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
-import { Currency, CurrencyLibrary } from "v4-core/types/Currency.sol";
 import { IMetricFactory } from "../interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
 import { IBridgeAdapter } from "./IBridgeAdapter.sol";
@@ -16,21 +15,15 @@ import { ITreasuryWeth, TreasuryRoutes } from "./TreasuryRoutes.sol";
 /// and `bridge` always names `homeTreasury` and `homeChainId`: no caller picks a recipient.
 /// An adapter is trusted, as a hook is: registering one takes effect at once.
 contract RemoteTreasury is TreasuryRoutes {
-    using CurrencyLibrary for Currency;
-
     ISzrLiquidity public immutable authority;
     address public immutable homeTreasury;
     uint256 public immutable homeChainId;
     mapping(address adapter => bool) public isAdapter;
 
-    // Marks the unlock that redeems a claim. A swap's unlock data is seven words, this one two.
-    bytes32 internal constant REDEEM = keccak256("szr.remoteTreasury.redeem");
-
     event AdapterSet(address indexed adapter, bool allowed);
     event Converted(
         address indexed tokenIn, uint256 amountIn, address tokenOut, uint256 received
     );
-    event ClaimRedeemed(address indexed token, uint256 amount);
     event Bridged(
         address indexed adapter, address indexed token, uint256 amount, uint256 nativeFee
     );
@@ -118,28 +111,5 @@ contract RemoteTreasury is TreasuryRoutes {
             revert BalanceMismatch();
         }
         emit Bridged(adapter, token, amount, nativeFee);
-    }
-
-    /// @notice Turns the pool-manager claim the arbitrage hook minted here, when it could not
-    /// pay its share out, into the token itself. Anyone may call: it pays only this contract.
-    /// Currency zero arrives as ETH and is wrapped. A zero balance reverts `ZeroAmount`.
-    function redeem(address token) external nonReentrant returns (uint256 amount) {
-        bytes memory data = abi.encode(REDEEM, token);
-        expected = keccak256(data);
-        amount = abi.decode(poolManager.unlock(data), (uint256));
-        if (expected != bytes32(0)) revert NotPool();
-        if (token == address(0)) ITreasuryWeth(weth).deposit{ value: amount }();
-        emit ClaimRedeemed(token, amount);
-    }
-
-    function _unlocked(bytes calldata data) internal override returns (bytes memory) {
-        if (data.length != 64) return super._unlocked(data);
-        (, address token) = abi.decode(data, (bytes32, address));
-        Currency currency = Currency.wrap(token);
-        uint256 amount = poolManager.balanceOf(address(this), currency.toId());
-        if (amount == 0) revert ZeroAmount();
-        poolManager.burn(address(this), currency.toId(), amount);
-        poolManager.take(currency, address(this), amount);
-        return abi.encode(amount);
     }
 }

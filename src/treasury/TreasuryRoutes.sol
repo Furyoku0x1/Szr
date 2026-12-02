@@ -7,7 +7,7 @@ import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { IUnlockCallback } from "v4-core/interfaces/callback/IUnlockCallback.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
-import { Currency } from "v4-core/types/Currency.sol";
+import { Currency, CurrencyLibrary } from "v4-core/types/Currency.sol";
 import { BalanceDelta } from "v4-core/types/BalanceDelta.sol";
 import { IndexPoolFactory } from "../index/IndexPoolFactory.sol";
 import { IMetricFactory } from "../interfaces/metric/IMetricFactory.sol";
@@ -43,6 +43,8 @@ interface ITreasuryIndexPool {
 /// anyone may pay this contract mid-hop, for example through `payProtocol`. Each hop settles on
 /// its own. Native ETH only exists inside a v4 hop; between hops the treasury holds WETH.
 abstract contract TreasuryRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwapCallback {
+    using CurrencyLibrary for Currency;
+
     enum Venue {
         V4,
         METRIC,
@@ -57,6 +59,10 @@ abstract contract TreasuryRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwa
     }
 
     uint256 public constant MAX_HOPS = 4;
+
+    // Marks the unlock that redeems a claim. A swap's unlock data is seven words (224 bytes),
+    // this one two (64), so the length alone tells them apart.
+    bytes32 internal constant REDEEM = keccak256("szr.remoteTreasury.redeem");
 
     IPoolManager public immutable poolManager;
     address public immutable weth;
@@ -74,6 +80,7 @@ abstract contract TreasuryRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwa
     uint256 internal transient activeLeft;
 
     event EtherWrapped(uint256 amount);
+    event ClaimRedeemed(address indexed token, uint256 amount);
 
     error NotManager();
     error DeadlinePassed();
@@ -116,6 +123,18 @@ abstract contract TreasuryRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwa
         emit EtherWrapped(amount);
     }
 
+    /// @notice Turns the pool-manager claim the arbitrage hook minted here, when it could not
+    /// pay its share out, into the token itself. Anyone may call: it pays only this contract.
+    /// Currency zero arrives as ETH and is wrapped. A zero balance reverts `ZeroAmount`.
+    function redeem(address token) external nonReentrant returns (uint256 amount) {
+        bytes memory data = abi.encode(REDEEM, token);
+        expected = keccak256(data);
+        amount = abi.decode(poolManager.unlock(data), (uint256));
+        if (expected != bytes32(0)) revert NotPool();
+        if (token == address(0)) ITreasuryWeth(weth).deposit{ value: amount }();
+        emit ClaimRedeemed(token, amount);
+    }
+
     /// @notice The account that runs the treasury, read live from the chain's authority.
     function manager() public view virtual returns (address);
 
@@ -127,12 +146,22 @@ abstract contract TreasuryRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwa
         return _unlocked(data);
     }
 
-    /// @dev What an unlock this contract opened does. The base only swaps; a treasury with
-    /// other unlock kinds overrides it and passes swaps on.
-    function _unlocked(bytes calldata data) internal virtual returns (bytes memory) {
+    /// @dev What an unlock this contract opened does: redeem a claim or swap.
+    function _unlocked(bytes calldata data) internal returns (bytes memory) {
+        if (data.length == 64) return _redeemed(data);
         (PoolKey memory key, bool zeroForOne, uint256 amount) =
             abi.decode(data, (PoolKey, bool, uint256));
         return abi.encode(_swapCallback(key, zeroForOne, amount));
+    }
+
+    function _redeemed(bytes calldata data) internal returns (bytes memory) {
+        (, address token) = abi.decode(data, (bytes32, address));
+        Currency currency = Currency.wrap(token);
+        uint256 amount = poolManager.balanceOf(address(this), currency.toId());
+        if (amount == 0) revert ZeroAmount();
+        poolManager.burn(address(this), currency.toId(), amount);
+        poolManager.take(currency, address(this), amount);
+        return abi.encode(amount);
     }
 
     /// @dev Only the Metric pool being called may ask, only for its input token, and never

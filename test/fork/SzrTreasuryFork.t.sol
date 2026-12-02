@@ -14,6 +14,31 @@ import { StateLibrary } from "v4-core/libraries/StateLibrary.sol";
 import { PoolIdLibrary } from "v4-core/types/PoolId.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { Currency } from "v4-core/types/Currency.sol";
+import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
+import { IUnlockCallback } from "v4-core/interfaces/callback/IUnlockCallback.sol";
+
+/// @dev Mints a pool-manager claim, as the arbitrage hook does when a payout cannot be taken.
+contract ForkClaimMinter is IUnlockCallback {
+    IPoolManager internal immutable manager;
+
+    constructor(IPoolManager manager_) {
+        manager = manager_;
+    }
+
+    function mint(address to, address token, uint256 amount) external {
+        manager.unlock(abi.encode(to, token, amount));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        (address to, address token, uint256 amount) =
+            abi.decode(data, (address, address, uint256));
+        manager.sync(Currency.wrap(token));
+        IERC20(token).transfer(address(manager), amount);
+        manager.settle();
+        manager.mint(to, uint256(uint160(token)), amount);
+        return "";
+    }
+}
 
 /// @dev The treasury against the live Core, Liquidity, pool manager and Metric WETH/USDG pool
 /// of Robinhood Chain. An index pool of live stock tokens is created with the treasury as its
@@ -90,6 +115,17 @@ contract SzrTreasuryForkTest is Test {
             pool.swap(USDG, NVDA, 5_000e6, true, 0, address(this), FAR);
             pool.swap(NVDA, USDG, 10e18, true, 0, address(this), FAR);
         }
+    }
+
+    function testAClaimForALiveTokenIsRedeemed() public {
+        if (!live) return vm.skip(true);
+        ForkClaimMinter minter = new ForkClaimMinter(LIQUIDITY.poolManager());
+        deal(USDG, address(minter), 1_000e6);
+        minter.mint(address(treasury), USDG, 1_000e6);
+        uint256 held = IERC20(USDG).balanceOf(address(treasury));
+        assertEq(treasury.redeem(USDG), 1_000e6);
+        assertEq(IERC20(USDG).balanceOf(address(treasury)), held + 1_000e6);
+        assertEq(LIQUIDITY.poolManager().balanceOf(address(treasury), uint160(USDG)), 0);
     }
 
     function testTheIndexPoolsCutBecomesBackingOnTheLiveChain() public {
