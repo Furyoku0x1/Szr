@@ -199,6 +199,33 @@ contract IndexBalancerMetricForkTest is IndexBalancerForkBase {
         console.log("reordered shape: profit (raw NVDA), gas", profit, before - gasleft());
     }
 
+    /// A Metric-first size that loses, tried on the live pool: the balancer's own `Lost`,
+    /// raised inside Metric's callback, must come out of Metric's `swap` unchanged to be read
+    /// as the size losing and not as Metric refusing (`docs/specs/index-balancer-fixes.md`,
+    /// tests only). NVDA 2% cheap, sold on Metric alone, at the walk's size, so that Metric
+    /// fills it, with the index pool's leg made to fail inside the callback: the size loses.
+    function testALosingMetricFirstSizeIsLostNotMetricFailed() public onlyFork {
+        if (!_metricLive(METRIC_NVDA)) return;
+        kinds[NVDA] = METRIC;
+        IndexPool pool = _pair(NVDA, NVDA < USDG ? 0 : 1, 0.02e18);
+        (Cycle memory cycle,, uint256 size_,) = balancer.planned(address(pool), NVDA, USDG);
+        assertEq(cycle.sellPool, METRIC_NVDA, "sold on Metric first");
+        assertGt(size_, 0, "a walk's size");
+        cycle.spend = size_;
+        vm.mockCallRevert(address(pool), abi.encodeWithSelector(IndexPool.swap.selector), "x");
+        vm.prank(address(balancer));
+        try balancer.attempt(cycle) returns (uint256 profit, uint256) {
+            console.log("the losing size paid", profit);
+            revert("the size did not lose");
+        } catch (bytes memory reason) {
+            bool lost = bytes4(reason) == IndexBalancerState.Lost.selector;
+            console.log("the losing size read as Lost", lost);
+            if (!lost) console.logBytes(reason);
+            assertTrue(lost, "Metric passed the balancer's revert through unchanged");
+            assertEq(reason.length, 36, "with its tag");
+        }
+    }
+
     // -------------------------------------------------------------- gas
 
     /// Everything a hook call touches marked cold, as at the start of a transaction.

@@ -155,7 +155,8 @@ contract MockBinPool is IMetricPool {
         (extension, extensionCall) = (target, call);
     }
 
-    /// Gas a price read burns, as a pool with costly price feeds would.
+    /// Gas a price read burns, as a pool with costly price feeds would. A burn larger than
+    /// the gas the read holds burns all of it, as a read that runs out of gas does.
     uint256 public readBurn;
 
     function setReadBurn(uint256 burn) external {
@@ -164,7 +165,7 @@ contract MockBinPool is IMetricPool {
 
     function getSellAndBuyPrices() public view returns (uint128, uint128) {
         if (readBurn != 0) {
-            uint256 stop = gasleft() - readBurn;
+            uint256 stop = gasleft() > readBurn ? gasleft() - readBurn : 0;
             while (gasleft() > stop) { }
         }
         if (inSwap) revert ReentrancyGuardReentrantCall();

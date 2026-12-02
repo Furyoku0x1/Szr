@@ -326,7 +326,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         {
             uint256 first;
             bool short;
-            (cycle, width, first, short) = _plan(pool, tokenA, tokenB, skip);
+            (cycle, width, first, short) = _plan(pool, tokenA, tokenB, skip, want);
             // A Metric venue of the pair read as locked: this call comes from inside a swap
             // on it, which would otherwise hide it. Treated as a drain: blocked before a swap
             // (H-2).
@@ -425,12 +425,12 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         emit SetAside(pool, address(0), address(0), refusedWidth);
     }
 
-    /// @dev A round whose Metric venue `failed` would not trade. The first this call is
+    /// @dev A round whose Metric venue `failed` would not trade: `_try` takes only the
+    /// cycle's own venues as refusing, so a token cannot name another. The first this call is
     /// recorded for `_asideRefused`. A venue of the cycle's own that refused `quick`ly,
     /// leaving most of its stipend, so not for want of gas, sets the cycle's candidate aside,
     /// as failed tries do, so that the swaps after this one do not size and try it again; it
-    /// is still dropped for the rest of this call. Never on a keeper's call, and never on a
-    /// name that is not one of the cycle's venues: a token could revert with any name.
+    /// is still dropped for the rest of this call. Never on a keeper's call.
     function _refusal(
         Cycle memory cycle,
         uint256 width,
@@ -554,7 +554,7 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     {
         if (!factory.isPool(pool)) return (0, false);
         Cycle memory cycle;
-        (cycle, size_,,) = _plan(pool, tokenA, tokenB, new address[](0));
+        (cycle, size_,,) = _plan(pool, tokenA, tokenB, new address[](0), address(0));
         aIsCheap = size_ != 0 && cycle.take == tokenA;
     }
 
@@ -633,8 +633,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
         uint256 held = SafeTransferLib.balanceOf(synced, address(poolManager));
         if (held <= poolManager.getSyncedReserves()) return (synced, true, false);
         if (payer == address(0)) return (address(0), false, false);
+        // Unlocked, the payment is settled in the caller's name; one the pool manager will
+        // not settle (more than it can count) blocks, as one that cannot be sent back does.
         if (poolManager.isUnlocked()) {
-            poolManager.settleFor(payer);
+            try poolManager.settleFor(payer) { }
+            catch {
+                return (address(0), false, true);
+            }
         } else {
             try poolManager.unlock(abi.encode(RELEASE, synced, payer)) { }
             catch {
@@ -766,7 +771,13 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
             return profit;
         } catch {
             if (_drained()) lastDrained = true;
-            lastRefused = _refused();
+            // A token could revert with any name: only the cycle's own Metric venues are
+            // taken as refusing, and any other name is a try that failed like any other.
+            address named = _refused();
+            if (named != cycle.sellPool) {
+                if (named != cycle.buyPool) named = address(0);
+            }
+            lastRefused = named;
             return 0;
         }
     }
@@ -1014,15 +1025,20 @@ contract IndexBalancer is IndexBalancerState, IIndexHook, IUnlockCallback, IMetr
     /// @dev The cheaper side of the pair and everything a try needs, with the cycle's gap
     /// as a price (WAD), the walk's size for it, and whether gas ran short of sizing every
     /// candidate, planned by `IndexPlanner` on this contract's storage. A failure in it is
-    /// passed on unchanged, as it would be were the planning done here.
-    function _plan(address pool, address tokenA, address tokenB, address[] memory skip)
-        internal
-        returns (Cycle memory, uint256, uint256, bool)
-    {
+    /// passed on unchanged, as it would be were the planning done here, except in a further
+    /// round (`want` set): there it is nothing more to do, so that the cycles that paid stand.
+    function _plan(
+        address pool,
+        address tokenA,
+        address tokenB,
+        address[] memory skip,
+        address want
+    ) internal returns (Cycle memory none, uint256, uint256, bool) {
         (bool ok, bytes memory data) = planner.delegatecall(
             abi.encodeCall(IndexPlanner.plan, (pool, tokenA, tokenB, skip, sizer))
         );
         if (!ok) {
+            if (want != address(0)) return (none, 0, 0, false);
             assembly ("memory-safe") {
                 revert(add(data, 0x20), mload(data))
             }

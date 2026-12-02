@@ -135,10 +135,11 @@ contract IndexBalancerMetricAsideTest is BalancerWorld {
         assertGe(wider, 2 * gap, "set aside again at the wider gap");
     }
 
-    /// A failure whose revert names a Metric pool that is not one of the cycle's venues sets
-    /// nothing of the cycle's aside: here the index pool's donation, in a v4 cycle, reverts
-    /// with the Metric venue's name.
-    function testANameNotTheCyclesSetsNothingOfItsAside() public {
+    /// A failure whose revert names a Metric pool that is not one of the cycle's venues is a
+    /// try that failed like any other (`docs/specs/index-balancer-fixes.md`, 4): here the
+    /// index pool's donation, in a v4 cycle, reverts with the Metric venue's name. The v4
+    /// candidate is set aside as failed tries set it aside, and the pair is not.
+    function testANameNotTheCyclesIsAnOrdinaryFailure() public {
         metric.setSwitches(0, false, false, false);
         // The Metric venue now bids under the v4 one, so the cycle is on v4 alone.
         metric.setMid(FixedPointMathLib.fullMulDiv(1.01e18, 1 << 64, 1e18));
@@ -149,7 +150,9 @@ contract IndexBalancerMetricAsideTest is BalancerWorld {
         );
         _swap(pool, unit, token, 1e18, true);
         (uint64 until,) = balancer.benchedCandidate(address(pool), unit, token, 0, 0);
-        assertEq(until, 0, "the v4 candidate is not set aside for the name");
+        assertEq(until, block.timestamp + balancer.BENCH_TIME(), "set aside as failed tries");
+        (,, bool pairAside) = balancer.candidatesAside(address(pool), unit, token, 1);
+        assertFalse(pairAside, "nor the pair");
     }
 
     function _count() internal returns (uint256 balanced, uint256 asides) {

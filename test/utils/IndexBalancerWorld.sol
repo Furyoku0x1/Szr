@@ -66,7 +66,7 @@ contract BalancerHarness is IndexBalancer {
         external
         returns (Cycle memory cycle, uint256 found)
     {
-        (cycle, found,,) = _plan(pool, tokenA, tokenB, new address[](0));
+        (cycle, found,,) = _plan(pool, tokenA, tokenB, new address[](0), address(0));
     }
 
     /// The plan in full: also the walk's size for the cycle and whether gas ran short.
@@ -74,7 +74,7 @@ contract BalancerHarness is IndexBalancer {
         external
         returns (Cycle memory, uint256, uint256, bool)
     {
-        return _plan(pool, tokenA, tokenB, new address[](0));
+        return _plan(pool, tokenA, tokenB, new address[](0), address(0));
     }
 
     /// The pair's bench that lasts longest, `take` taken and `pay` paid: its own, set when
@@ -268,8 +268,9 @@ contract RefusingToken is ERC20 {
 /// that mixes v4 pools with the index pool would. Modes: pay a token in before the call
 /// (`PAY_FIRST`), mark a token and pay only after (`MARK_FIRST`), mark one and never pay
 /// (`MARK_ONLY`), mark a hostile token armed with `amount` as its mode (`HOSTILE`), hold a
-/// debt of its own across the call (`OUTER`), and take all of a token out across it
-/// (`DRAIN`). A call that fails is re-raised as it failed.
+/// debt of its own across the call (`OUTER`), take all of a token out across it
+/// (`DRAIN`), and pay a token in and never settle it (`PAY_ONLY`). A call that fails is
+/// re-raised as it failed.
 contract IndexRouter is IUnlockCallback {
     using TransientStateLibrary for IPoolManager;
 
@@ -279,6 +280,7 @@ contract IndexRouter is IUnlockCallback {
     uint256 public constant DRAIN = 3;
     uint256 public constant MARK_ONLY = 4;
     uint256 public constant HOSTILE = 5;
+    uint256 public constant PAY_ONLY = 6;
 
     IPoolManager internal immutable manager;
     uint256 public credited;
@@ -319,6 +321,12 @@ contract IndexRouter is IUnlockCallback {
             return "";
         }
         if (mode < OUTER) return _pay(mode, marked, amount, call);
+        if (mode == PAY_ONLY) {
+            manager.sync(Currency.wrap(marked));
+            IndexToken(marked).transfer(address(manager), amount);
+            _call(call);
+            return "";
+        }
         if (mode == MARK_ONLY) {
             manager.sync(Currency.wrap(marked));
             _call(call);
