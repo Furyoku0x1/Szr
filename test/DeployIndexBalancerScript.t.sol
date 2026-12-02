@@ -41,7 +41,7 @@ contract DeployIndexBalancerScriptTest is Test {
     function test_deploysTheBalancerAndItsModules() public {
         DeployIndexBalancer script = _script();
         uint32 gas = script.HOOK_GAS();
-        assertEq(gas, 6_000_000, "the launch allowance");
+        assertEq(gas, 7_000_000, "the launch allowance");
         IndexBalancer balancer =
             script.run(manager, factory, IMetricFactory(address(metricFactory)), gas);
         assertEq(address(balancer.poolManager()), address(manager));

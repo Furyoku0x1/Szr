@@ -12,7 +12,7 @@ import { IndexBalancerState } from "../../src/index/IndexBalancerState.sol";
 import { IMetricPool } from "../../src/interfaces/metric/IMetricPool.sol";
 import { IndexBalancerForkBase } from "./IndexBalancerForkBase.sol";
 
-/// @dev `FULL_TRY_GAS` (2,300,000) against live figures, and a live Metric pool passing the
+/// @dev `FULL_TRY_GAS` (2,600,000) against live figures, and a live Metric pool passing the
 /// balancer's `Lost(~tag)` through (`docs/specs/index-balancer-amsterdam.md`, G3 and G4).
 /// Run under both profiles; the figures are for the Amsterdam one:
 ///   FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com FOUNDRY_PROFILE=amsterdam forge
@@ -88,7 +88,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         _cool(pool);
         uint256 before = gasleft();
         vm.prank(address(pool));
-        balancer.beforeSwap{ gas: 6_000_000 }(address(this), tokenIn, tokenOut);
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), tokenIn, tokenOut);
         return before - gasleft();
     }
 
@@ -110,7 +110,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         console.log(name);
         console.log("  plan only", plan);
         console.log("  first try", first);
-        console.log("  FULL_TRY_GAS 2300000");
+        console.log("  FULL_TRY_GAS 2600000");
     }
 
     /// NVDA against TSLA through two v4 venues, the unit outside the pool.
@@ -139,7 +139,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         if (!_live(METRIC_NVDA)) return vm.skip(true);
         onMetric[NVDA] = true;
         uint256 first = _firstTry(_pairList(), NVDA, TSLA, "FORK Metric sell, v4 buy");
-        assertLt(first, 2_300_000, "under FULL_TRY_GAS");
+        assertLt(first, 2_600_000, "under FULL_TRY_GAS");
     }
 
     /// NVDA sold on v4, the unit sold for TSLA on live Metric.
@@ -147,7 +147,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         if (!_live(METRIC_TSLA)) return vm.skip(true);
         onMetric[TSLA] = true;
         uint256 first = _firstTry(_pairList(), NVDA, TSLA, "FORK v4 sell, Metric buy");
-        assertLt(first, 2_300_000, "under FULL_TRY_GAS");
+        assertLt(first, 2_600_000, "under FULL_TRY_GAS");
     }
 
     /// NVDA sold on live Metric, the unit sold for TSLA on live Metric.
@@ -157,7 +157,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         onMetric[NVDA] = true;
         onMetric[TSLA] = true;
         uint256 first = _firstTry(_pairList(), NVDA, TSLA, "FORK two Metric venues");
-        assertLt(first, 2_300_000, "under FULL_TRY_GAS");
+        assertLt(first, 2_600_000, "under FULL_TRY_GAS");
     }
 
     /// A Metric-sold size that loses (the index pool returns too little to pay Metric for the
@@ -177,7 +177,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         );
         vm.recordLogs();
         vm.prank(address(pool));
-        balancer.beforeSwap{ gas: 6_000_000 }(address(this), TSLA, NVDA);
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), TSLA, NVDA);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 asides;
         for (uint256 index; index < logs.length; index++) {
@@ -191,17 +191,17 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
     /// NVDA's routes are the live Metric venue, whose reading is made to promise more and
     /// whose swap is mocked to refuse, then its live v4 venue. Round 1's try is given a full
     /// try's gas and refuses quickly, so its candidate is set aside; round 2 captures through
-    /// v4. The stipends, recorded with scratch logging in `_tries` on 2026-12-01 (not kept):
-    /// round 1 2,690,243 today and 2,689,246 under Amsterdam (the refusal used about 476,000
-    /// and 480,000); round 2 2,353,687 today and 2,306,582 under Amsterdam, which a second
-    /// refusal would find barely over `FULL_TRY_GAS` (2.3M): the margin the review's
-    /// finding 5 calls tight. Asserts what is set aside and that v4 captures.
+    /// v4. The stipends, recorded with scratch logging in `_try` on 2026-12-02 (not kept),
+    /// at the allowance of 7,000,000 against `FULL_TRY_GAS` (2.6M): round 1 3,182,443 today
+    /// and 3,181,446 under Amsterdam (the refusal used 520,063 and 503,198); round 2 2,835,159
+    /// today and 2,797,952 under Amsterdam, 7.6% over a full try. Asserts what is set aside
+    /// and that v4 captures.
     function testARefusalAtTheLaunchAllowanceThroughThePool() public onlyFork {
         if (!_live(METRIC_NVDA)) return vm.skip(true);
         address[] memory list = new address[](2);
         (list[0], list[1]) = NVDA < TSLA ? (NVDA, TSLA) : (TSLA, NVDA);
         uint256 hookGas = uint256(HOOK_GAS);
-        assertEq(hookGas, 6_000_000, "the launch allowance");
+        assertEq(hookGas, 7_000_000, "the launch allowance");
         minimumGap = 1e15;
         bothRoutes = true;
         IndexPool pool = _pool(list, _equalWeights(2), 300_000, _indexOf(list, NVDA), 0.03e18);
@@ -223,7 +223,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         _fund(tokenIn, address(this), 1e24);
         IERC20(tokenIn).approve(address(pool), type(uint256).max);
         vm.recordLogs();
-        pool.swap{ gas: 14_000_000 }(tokenIn, NVDA, 1e6, true, 0, address(this), FAR);
+        pool.swap{ gas: 17_000_000 }(tokenIn, NVDA, 1e6, true, 0, address(this), FAR);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 asides;
         uint256 balanced;
@@ -242,7 +242,7 @@ contract IndexBalancerFullTryForkTest is IndexBalancerForkBase {
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(address(pool));
-        balancer.beforeSwap{ gas: 6_000_000 }(address(this), USDG, NVDA);
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), USDG, NVDA);
         VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
         for (uint256 index; index < accesses.length; index++) {
             if (accesses[index].account != address(balancer)) continue;

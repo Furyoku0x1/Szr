@@ -404,9 +404,9 @@ contract IndexBalancerThinVenueTest is BalancerWorld {
     /// is set aside (`docs/specs/index-balancer-lean.md`, 4), and this checks that nothing
     /// else is, either way round. Returns 1 if anything else is.
     function _othersAside() internal view returns (uint256) {
-        // Under 6M the venue's refusal on the later round is not quick (`FULL_TRY_GAS` is
-        // 2.3M): nothing is set aside there, and nothing else is either.
-        if (FULL_HOOK_GAS < 6_000_000) return _benched(a, b) ? 1 : 0;
+        // Under 7M the venue's refusal on the later round is not quick (`FULL_TRY_GAS` is
+        // 2.6M): nothing is set aside there, and nothing else is either.
+        if (FULL_HOOK_GAS < 7_000_000) return _benched(a, b) ? 1 : 0;
         _assertOnlyRefusingAside(pool, b, a, 0);
         return _benched(a, b) ? 1 : 0;
     }
@@ -422,17 +422,22 @@ contract IndexBalancerThinVenueTest is BalancerWorld {
         assertEq(first.profit, 0, "nothing captured");
         Outcome memory again = _measure();
         assertEq(again.profit, 0, "nothing captured");
-        // `FULL_TRY_GAS` is 2.3M. At 6M of hook gas the later rounds' refusals are tried on
-        // less than a full try, so they are not quick: the venues are set aside one by one,
-        // the pair is not, and each swap after pays for the plans again (about 3.3M to 3.5M
-        // against 1.2M). Under 6M no refusal is quick. From 7M the pair is set aside
-        // (`IndexBalancerRefusalEnd`).
-        if (FULL_HOOK_GAS < 6_000_000) {
-            assertEq(first.aside, 0, "no refusal is quick under 6M");
+        // `FULL_TRY_GAS` is 2.6M. Under 7M of hook gas no refusal is quick: nothing is set
+        // aside. At 7M the venues are set aside as they refuse; under today's rules the pair
+        // is too, and the swap after is cheap (`IndexBalancerRefusalEnd`), while under
+        // Amsterdam's the later tries fall under a full try (the pair-level set-aside holds
+        // only up to a `FULL_TRY_GAS` between 2,500,000 and 2,550,000) and the swap after pays
+        // for the plans again.
+        if (FULL_HOOK_GAS < 7_000_000) {
+            assertEq(first.aside, 0, "no refusal is quick under 7M");
             return;
         }
         assertEq(first.aside, 1, "the venues are set aside as they refuse");
-        assertGe(again.gas, first.gas / 3, "the pair is not set aside");
+        if (amsterdam) {
+            assertGe(again.gas, first.gas / 3, "the swap after pays for the plans again");
+            return;
+        }
+        assertLt(again.gas, first.gas / 3, "the pair is set aside");
     }
 
     /// A = [deep, deep at 1.05], B = [deep, deep, deep], and in front of A's venues a Metric

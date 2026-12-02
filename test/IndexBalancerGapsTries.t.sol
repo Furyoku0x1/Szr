@@ -150,11 +150,11 @@ contract IndexBalancerGapsTriesTest is BalancerWorld {
         _attachRoutes(refusing, list[1], list[0], routes, 1e15, 0);
         (, uint256 width,,) = balancer.planned(address(refusing), list[0], list[1]);
         IndexToken(list[1]).approve(address(refusing), type(uint256).max);
-        // At 5.2M of hook gas the later rounds' refusals are tried on less than a full try's
-        // gas (`FULL_TRY_GAS` is 2.3M), so are not quick and the pair is not set aside for
+        // Under 7M of hook gas the later rounds' refusals are tried on less than a full try's
+        // gas (`FULL_TRY_GAS` is 2.6M), so are not quick and the pair is not set aside for
         // want of any venue: no pair-level announcement, only candidates if any. A cost of
         // the rule.
-        if (FULL_HOOK_GAS < 6_000_000) {
+        if (FULL_HOOK_GAS < 7_000_000) {
             vm.recordLogs();
             _swap(refusing, list[1], list[0], 1e18, true);
             VmSafe.Log[] memory logs = vm.getRecordedLogs();

@@ -56,15 +56,20 @@ abstract contract IndexBalancerState {
     uint256 internal constant ATTEMPT_GAS = 150_000;
     /// @dev What a first-ever honest try costs under EIP-8037 (1.81M measured on mock tokens
     /// and venues, new slots), with margin. Live, on the fork under the Amsterdam profile from
-    /// cold accounts (2026-12-01): one hop through a v4 venue 1,741,200, two hops through two
-    /// v4 venues 1,762,162, one through the live Metric venue 1,860,533; this is 24% over the
-    /// last (`test/fork/IndexBalancerFullTryFork.t.sol`). A Metric venue's refusal sets its
-    /// candidate aside only on a try given at least this (`_quick`); nothing else asks about
-    /// gas. The price, at the launch allowance of 6,000,000: a pair whose Metric venues all
-    /// refuse is not set aside as a pair, since the later rounds' tries get under a full try;
-    /// the venues are still set aside one by one, and each later swap spends about 3.3M to
-    /// 3.5M of hook gas against 1.2M. From 7,000,000 the pair is set aside.
-    uint256 internal constant FULL_TRY_GAS = 2_300_000;
+    /// cold accounts (2026-12-02): one Metric hop 1,844,929; sell on v4 and buy on Metric
+    /// 2,011,407; two v4 hops 2,026,565; two Metric venues 2,181,056; sell on Metric and buy
+    /// on v4 2,276,172. The cost moves with the venues' state by about 270,000 (two new
+    /// slots; the last read 2,000,033 a few hours earlier), so 2,600,000 is 14.2% over the
+    /// highest reading seen (`test/fork/IndexBalancerFullTryFork.t.sol`). A Metric venue's
+    /// refusal sets its candidate aside only on a try given at least this (`_quick`);
+    /// nothing else asks about gas. The figure goes with the launch allowance of 7,000,000:
+    /// a first try is given about half of what is left after planning, so at 6,500,000 a
+    /// first refusal would clear it by about 5% and real refusals would mostly stop being
+    /// set aside. The price: under Amsterdam's rules at 7,000,000 a pair whose Metric venues
+    /// all refuse is set aside venue by venue and not as a pair (the later rounds' tries get
+    /// under a full try; the limit lies between 2,500,000 and 2,550,000), and the swap after
+    /// costs about 3.1M of hook gas against 0.8M. Under today's rules the pair is set aside.
+    uint256 internal constant FULL_TRY_GAS = 2_600_000;
     /// @dev The gas of the unlock that sends a waiting payment back to its payer. The worst
     /// honest return is to a payer that never held the token (a router that had a user pay the
     /// pool manager by `transferFrom`): a new balance slot. The least cap that passes, probed

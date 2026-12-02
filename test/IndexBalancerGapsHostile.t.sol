@@ -76,6 +76,24 @@ contract IndexBalancerGapsHostileTest is BalancerWorld {
         (Cycle memory cycle, uint256 width) = balancer.plan(address(pool), list[0], list[1]);
         assertEq(cycle.buyPool, address(0), "Metric, then v4");
         IndexToken(list[1]).approve(address(pool), type(uint256).max);
+        // Under 6M the refusal before the swap is under a full try (`FULL_TRY_GAS`), so not
+        // quick: nothing is set aside there. The after-swap search has more gas, its refusal
+        // is quick, and the pair is announced with the gap the swap left, below the planned.
+        if (FULL_HOOK_GAS < 6_000_000) {
+            vm.recordLogs();
+            _swap(pool, list[1], list[0], 1e17, true);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            uint256 pairs;
+            for (uint256 index; index < logs.length; index++) {
+                if (logs[index].emitter != address(balancer)) continue;
+                if (logs[index].topics[0] != IndexBalancer.SetAside.selector) continue;
+                if (logs[index].topics[2] != bytes32(0)) continue;
+                pairs++;
+                assertLt(abi.decode(logs[index].data, (uint256)), width, "the gap after");
+            }
+            assertEq(pairs, 1, "the pair, once");
+            return;
+        }
         vm.expectEmit(true, true, true, true, address(balancer));
         emit IndexBalancer.SetAside(address(pool), address(0), address(0), width);
         _swap(pool, list[1], list[0], 1e17, true);

@@ -74,7 +74,9 @@ contract IndexBalancerQuietTest is BalancerWorld {
         MockBinPool venue = _metricVenue(token, unit, 1.06e18, 2000e18, true);
         venue.setSwitches(0, false, true, false);
         _attachRoutes(pool, unit, token, _metricRoutes(address(venue)), 1e15, 0);
-        _expectPlans(pool, 3);
+        // Under 6M the refusal is not quick (its try is under `FULL_TRY_GAS`): the venue is only
+        // dropped for the call, and one more plan follows.
+        _expectPlans(pool, FULL_HOOK_GAS < 6_000_000 ? 4 : 3);
         _swap(pool, unit, token, 1e18, true);
     }
 

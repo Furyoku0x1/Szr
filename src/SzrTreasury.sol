@@ -8,11 +8,14 @@ import { IMetricFactory } from "./interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "./interfaces/ISzrModules.sol";
 import { TreasuryRoutes } from "./treasury/TreasuryRoutes.sol";
 
-/// @notice The address that receives the index pools' protocol cut. It can do two things with
-/// what it holds: swap it to SZR and hand that to Core (`retire`), or swap it to WETH, pay the
-/// team its share and add the rest to Core's backing (`back`). Only Liquidity's manager may
-/// call either, and picks the route and the least it accepts.
-/// @dev No owner and no rescue. Only the manager calls, and a route must deliver the minimum.
+/// @notice The address that receives the index pools' protocol cut. The manager can do two
+/// things with what it holds: swap it to SZR and hand that to Core (`retire`), or swap it to
+/// WETH, pay the team its share and add the rest to Core's backing (`back`). Only Liquidity's
+/// manager may call either, and picks the route and the least it accepts. Anyone may call
+/// `redeem` to turn a pool-manager claim the arbitrage hook minted here into the token
+/// itself, because the treasury has no owner and could not otherwise reach it.
+/// @dev No owner and no rescue. Only the manager converts, and a route must deliver the
+/// minimum. `redeem` and `wrapEther` are open because they pay only this contract.
 /// Venues are authenticated and each hop's output comes from a source a venue cannot fake:
 /// the pool manager's delta for v4, the pool's report for Metric pools of `metricFactory`, and
 /// the return of `swap` for index pools of `indexFactory`, which this contract made. Balances

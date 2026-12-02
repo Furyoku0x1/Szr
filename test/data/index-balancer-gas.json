@@ -9,12 +9,12 @@
       "hook": 473510
     },
     "metricOnly": {
-      "swap": 921002,
-      "hook": 616856
+      "swap": 921377,
+      "hook": 617231
     },
     "launchSetup": {
-      "swap": 1359528,
-      "hook": 1055370
+      "swap": 1360278,
+      "hook": 1056120
     },
     "twoV4": {
       "swap": 942548,
@@ -29,8 +29,8 @@
       "hook": 2568843
     },
     "quietLaunch": {
-      "swap": 494581,
-      "hook": 190423
+      "swap": 494713,
+      "hook": 190555
     },
     "sweep": {
       "swap": 1837466,
@@ -47,12 +47,12 @@
       "hook": 493610
     },
     "metricOnly": {
-      "swap": 1931722,
-      "hook": 965836
+      "swap": 1932097,
+      "hook": 966211
     },
     "launchSetup": {
-      "swap": 2380548,
-      "hook": 1414650
+      "swap": 2381298,
+      "hook": 1415400
     },
     "twoV4": {
       "swap": 2042888,
@@ -67,8 +67,8 @@
       "hook": 2807643
     },
     "quietLaunch": {
-      "swap": 1159121,
-      "hook": 193223
+      "swap": 1159253,
+      "hook": 193355
     },
     "sweep": {
       "swap": 3782906,

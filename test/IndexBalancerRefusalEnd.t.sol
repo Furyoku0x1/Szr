@@ -11,15 +11,18 @@ import { BalancerWorld } from "./utils/IndexBalancerWorld.sol";
 import { MockBinPool } from "./utils/metric/MockBinPool.sol";
 
 /// @dev A pair whose Metric venues all refuse (`docs/specs/index-balancer-amsterdam.md`,
-/// Tier H): `FULL_TRY_GAS` is 2.3M, so at the launch 6M the later rounds' refusals are tried
-/// on less than a full try and are not quick. The venues are set aside one by one, the pair
-/// is not, and each later swap pays for the plans again; from 7M every refusal is quick and
-/// the pair is set aside, the later swap costing a fraction of the first.
+/// Tier M): a refusal is quick only if its try was given `FULL_TRY_GAS`, 2.6M. At 6M none is,
+/// so nothing is set aside and each swap pays for the plans again. At 7M, under today's rules,
+/// every refusal is quick and the pair is set aside, the later swap costing a fraction of the
+/// first; under Amsterdam's the later rounds' tries fall under a full try, so the venues are
+/// set aside one by one and not as a pair.
 contract IndexBalancerRefusalEndTest is BalancerWorld {
     address internal unit;
     address internal first;
     address internal second;
     IndexPool internal lastPool;
+    /// Pair-level `SetAside` events of the first swap of the last `_run`.
+    uint256 internal firstPairs;
 
     function setUp() public override {
         super.setUp();
@@ -41,7 +44,10 @@ contract IndexBalancerRefusalEndTest is BalancerWorld {
         _attachRoutes(pool, unit, token, routes, 1e15, 0);
     }
 
-    function _swapGas(IndexPool pool) internal returns (uint256 spent, uint256 asides) {
+    function _swapGas(IndexPool pool)
+        internal
+        returns (uint256 spent, uint256 asides, uint256 pairs)
+    {
         vm.recordLogs();
         uint256 before = gasleft();
         pool.swap(second, first, 1e18, true, 0, address(this), FAR);
@@ -49,7 +55,9 @@ contract IndexBalancerRefusalEndTest is BalancerWorld {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 index; index < logs.length; index++) {
             if (logs[index].emitter != address(balancer)) continue;
-            if (logs[index].topics[0] == IndexBalancer.SetAside.selector) asides++;
+            if (logs[index].topics[0] != IndexBalancer.SetAside.selector) continue;
+            if (logs[index].topics[2] == bytes32(0)) pairs++;
+            else asides++;
         }
     }
 
@@ -61,23 +69,35 @@ contract IndexBalancerRefusalEndTest is BalancerWorld {
         _refusing(pool, first, 1.05e18);
         _refusing(pool, second, 1e18);
         IndexToken(second).approve(address(pool), type(uint256).max);
-        (one, asides) = _swapGas(pool);
-        (two,) = _swapGas(pool);
+        (one, asides, firstPairs) = _swapGas(pool);
+        (two,,) = _swapGas(pool);
         console2.log("hook allowance, first swap gas, the swap after it", gas, one, two);
     }
 
-    /// At 6M the venues are set aside one by one and the pair is not: the swap after pays
-    /// about what the first did.
-    function testAtSixMillionThePairIsNotSetAside() public {
+    /// At 6M no refusal is quick, so nothing is set aside: the swap after pays about what
+    /// the first did.
+    function testAtSixMillionNoRefusalIsSetAside() public {
         (uint256 one, uint256 two, uint256 asides) = _run(6_000_000);
-        assertGe(asides, 1, "the venues are set aside as they refuse");
-        assertGe(two, one / 3, "the pair is not set aside: the swap after pays for the plans");
+        assertEq(asides, 0, "no refusal is quick");
+        assertEq(firstPairs, 0, "nor the pair");
+        assertGe(two, one / 3, "the swap after pays for the plans");
     }
 
-    /// From 7M every refusal is quick and the pair is set aside.
-    function testAtSevenMillionThePairIsSetAside() public {
-        (uint256 one, uint256 two,) = _run(7_000_000);
-        assertLt(two, one / 3, "the pair is set aside: the swap after is cheap");
+    /// At 7M the venues are set aside as they refuse. Under today's rules the pair is set
+    /// aside too and the swap after is cheap; under Amsterdam's it is not, and the swap after
+    /// costs about two thirds of the first (the pair-level set-aside holds there only up to
+    /// a `FULL_TRY_GAS` between 2,500,000 and 2,550,000).
+    function testAtSevenMillionTheVenuesAreSetAside() public {
+        (uint256 one, uint256 two, uint256 asides) = _run(7_000_000);
+        assertGe(asides, 1, "the venues are set aside as they refuse");
+        if (amsterdam) {
+            assertEq(firstPairs, 0, "the first swap does not set the pair aside");
+            assertLt(two, one, "the swap after is cheaper");
+            assertGe(two, one / 3, "but pays for the plans again");
+            return;
+        }
+        assertEq(firstPairs, 1, "the first swap sets the pair aside");
+        assertLt(two, one / 3, "the swap after is cheap");
     }
 
     /// A pair set aside for want of any venue (`_asideRefused`) is benched until the pool's

@@ -336,7 +336,7 @@ contract IndexBalancerAmsterdamTest is BalancerWorld {
     ///   REGEN_GAS_TABLE=1 forge test --match-test testTheGasTableHolds
     /// and the same with `FOUNDRY_PROFILE=amsterdam`. The hook gas is the hooked swap less a
     /// hookless twin's, from cold (seasoned for the seasoned row). The figures are at the
-    /// world's default hook allowance (3,000,000 today, 6,000,000 for the Amsterdam run).
+    /// world's default hook allowance (3,000,000 today, 7,000,000 for the Amsterdam run).
     function testTheGasTableHolds() public {
         string[9] memory names = [
             "v4Fresh",

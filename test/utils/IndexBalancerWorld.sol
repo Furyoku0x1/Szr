@@ -427,14 +427,14 @@ abstract contract BalancerWorld is IndexWorld {
 
     /// The hook allowance of the pools made here, or `HOOK_GAS` from the environment, so the
     /// suite runs at other allowances without edits. Set in `setUp`: 3,000,000 under today's
-    /// rules, and 6,000,000 under Amsterdam's, where
+    /// rules, and 7,000,000 under Amsterdam's, where
     /// the balancer's tests are held in full only from there.
     uint32 internal HOOK_GAS;
-    /// The allowance of the pools the refusal tests make: 6,000,000, whose tries each get a
-    /// full try's gas, `FULL_TRY_GAS`, even after a refusal has used part of the budget; or
-    /// `REFUSAL_GAS` from the environment, to run them at the launch 5,200,000 as well.
+    /// The allowance of the pools the refusal tests make: 7,000,000, whose first tries get a
+    /// full try's gas, `FULL_TRY_GAS`; or `REFUSAL_GAS` from the environment, to run them
+    /// at 6,000,000 and 5,200,000 as well. A refusal is quick only on a try given that much.
     uint32 internal immutable FULL_HOOK_GAS =
-        uint32(vm.envOr("REFUSAL_GAS", uint256(6_000_000)));
+        uint32(vm.envOr("REFUSAL_GAS", uint256(7_000_000)));
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q192 = 1 << 192;
     /// Deep enough that a cycle closes most of the gap in the index pool.
@@ -475,7 +475,7 @@ abstract contract BalancerWorld is IndexWorld {
         metricFactory = new MockMetricFactory();
         amsterdam = _newSlotGas() > NEW_SLOT_BOUNDARY;
         HOOK_GAS =
-            uint32(vm.envOr("HOOK_GAS", amsterdam ? uint256(6_000_000) : uint256(3_000_000)));
+            uint32(vm.envOr("HOOK_GAS", amsterdam ? uint256(7_000_000) : uint256(3_000_000)));
         // Deployed from its artifact so that no test contract carries its 47 KB of creation
         // code, which would put the test contracts over Foundry's size limit.
         balancer = _deployBalancer(manager, factory, IMetricFactory(address(metricFactory)));

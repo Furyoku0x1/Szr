@@ -6,7 +6,7 @@ import { IndexPool } from "../../src/index/IndexPool.sol";
 import { IndexBalancerForkBase } from "./IndexBalancerForkBase.sol";
 
 /// @dev What a first-ever try costs through the live NVDA and TSLA venues of the research
-/// appendix, to set beside `FULL_TRY_GAS` (2,300,000; first measured on mocks). Live chain state
+/// appendix, to set beside `FULL_TRY_GAS` (2,600,000; first measured on mocks). Live chain state
 /// with the local profile's gas rules: run it under both, reports only:
 ///   FORK_RPC_URL=https://rpc.mainnet.chain.robinhood.com forge test --match-path
 ///   "test/fork/IndexBalancerAmsterdamFork.t.sol" -vv
@@ -30,7 +30,7 @@ contract IndexBalancerAmsterdamForkTest is IndexBalancerForkBase {
         _cool(quiet);
         uint256 before = gasleft();
         vm.prank(address(quiet));
-        balancer.beforeSwap{ gas: 6_000_000 }(address(this), NVDA, USDG);
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), NVDA, USDG);
         uint256 plan = before - gasleft();
         vm.revertToState(snapshot);
         IndexPool gapped =
@@ -38,11 +38,11 @@ contract IndexBalancerAmsterdamForkTest is IndexBalancerForkBase {
         _cool(gapped);
         before = gasleft();
         vm.prank(address(gapped));
-        balancer.beforeSwap{ gas: 6_000_000 }(address(this), NVDA, USDG);
+        balancer.beforeSwap{ gas: HOOK_GAS }(address(this), NVDA, USDG);
         uint256 withTry = before - gasleft();
         console.log("FORK plan only", plan);
         console.log("FORK plan and first try", withTry);
         console.log("FORK first try (difference)", withTry > plan ? withTry - plan : 0);
-        console.log("FULL_TRY_GAS", uint256(2_300_000));
+        console.log("FULL_TRY_GAS", uint256(2_600_000));
     }
 }

@@ -39,7 +39,7 @@ abstract contract IndexBalancerForkBase is Test {
     address internal constant AAPL = 0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9;
     address internal constant META = 0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35;
     address internal constant PLTR = 0x894E1EC2D74FFE5AEF8Dc8A9e84686acCB964F2A;
-    uint32 internal constant HOOK_GAS = 6_000_000;
+    uint32 internal constant HOOK_GAS = 7_000_000;
     uint256 internal constant FAR = type(uint256).max;
     uint256 internal constant Q192 = 1 << 192;
 

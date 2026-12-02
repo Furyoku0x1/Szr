@@ -16,11 +16,11 @@ import { MockBinPool } from "./utils/metric/MockBinPool.sol";
 /// failure, silent or named, speaks against. Under either rule set.
 contract IndexBalancerFullTryTest is BalancerWorld {
     /// The balancer's `FULL_TRY_GAS`: a first-ever try costs 1.81M under EIP-8037.
-    uint256 internal constant FULL_TRY_GAS = 2_300_000;
+    uint256 internal constant FULL_TRY_GAS = 2_600_000;
     /// The budget of a call is its allowance less the plan and the ends, and the first try
     /// gets half: under this allowance that half is below `FULL_TRY_GAS`.
     uint32 internal constant STARVED = 3_000_000;
-    uint32 internal constant GIVEN = 5_200_000;
+    uint32 internal constant GIVEN = 7_000_000;
 
     address internal token;
     address internal unit;

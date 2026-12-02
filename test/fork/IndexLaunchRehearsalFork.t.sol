@@ -84,12 +84,12 @@ contract IndexLaunchRehearsalForkTest is Test {
 
     function _rehearse(IndexPoolFactory factory) internal {
         (IndexBalancer balancer, uint32 hookGas) = _balancer(factory);
-        assertEq(hookGas, 6_000_000, "the launch figure");
+        assertEq(hookGas, 7_000_000, "the launch figure");
         vm.prank(manager);
         factory.setHookApproved(address(balancer), hookGas);
         IndexPool pool = _create(factory, balancer, 0);
         assertTrue(pool.hookApproved(), "approved");
-        assertEq(pool.hookGas(), 6_000_000, "the approved gas, copied in");
+        assertEq(pool.hookGas(), 7_000_000, "the approved gas, copied in");
         _settings(balancer, pool);
         _start(pool, 0.03e18);
         uint256 opened = vm.snapshotState();
