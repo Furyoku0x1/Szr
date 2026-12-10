@@ -114,6 +114,31 @@ contract DeployRemoteTreasuryScriptTest is RemoteWorld {
         _run(chain, a, m, w, address(0), none);
     }
 
+    function test_refusesAPoolManagerOtherThanTheAuthoritys() public {
+        // Any contract that is not the authority's pool manager.
+        vm.expectRevert(DeployRemoteTreasury.WrongPoolManager.selector);
+        _run(
+            block.chainid,
+            address(authority),
+            address(weth),
+            address(weth),
+            home,
+            new address[](0)
+        );
+    }
+
+    function test_refusesAWethOtherThanTheAuthoritys() public {
+        vm.expectRevert(DeployRemoteTreasury.WrongWeth.selector);
+        _run(
+            block.chainid,
+            address(authority),
+            address(manager),
+            address(manager),
+            home,
+            new address[](0)
+        );
+    }
+
     function test_refusesRobinhoodChain() public {
         vm.chainId(4663);
         vm.expectRevert(DeployRemoteTreasury.HomeChain.selector);

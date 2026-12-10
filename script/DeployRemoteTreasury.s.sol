@@ -9,6 +9,7 @@ import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexPoolsAux } from "../src/index/pools/IndexPoolsAux.sol";
 import { IndexCustodianFees } from "../src/index/periphery/IndexCustodianFees.sol";
+import { HookAuthority } from "../src/HookAuthority.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
 import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
 
@@ -21,7 +22,9 @@ import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
 /// plain names mean Robinhood Chain's. `REMOTE_METRIC_FACTORY` may be left unset: Metric hops
 /// then revert. `REMOTE_INDEX_CUSTODIANS` (comma separated, up to four) are the share holders
 /// whose shares carry no fees; unset, it is `REMOTE_POOL_MANAGER` alone. A list given must
-/// include `REMOTE_POOL_MANAGER`, the treasury's own v4 venue.
+/// include `REMOTE_POOL_MANAGER`, the treasury's own v4 venue. `REMOTE_POOL_MANAGER` and
+/// `REMOTE_WETH` must be the authority's own `poolManager` and `backingAsset`.
+/// Set the deployed treasury as the arbitrage hook's `TREASURY`.
 ///
 /// Broadcast procedure (the prediction holds only if the five transactions are the
 /// broadcaster's next five):
@@ -42,6 +45,8 @@ contract DeployRemoteTreasury is Script {
     error MissingHomeTreasury();
     error WrongPrediction();
     error MissingPoolManagerCustodian();
+    error WrongPoolManager();
+    error WrongWeth();
 
     function run()
         external
@@ -86,6 +91,7 @@ contract DeployRemoteTreasury is Script {
         if (address(treasury) != predicted) revert WrongPrediction();
         if (pools.protocol() != address(treasury)) revert WrongPrediction();
         if (pools.protocol().code.length == 0) revert WrongPrediction();
+        // Set this as the arbitrage hook's TREASURY.
         console2.log("REMOTE_TREASURY", address(treasury));
         console2.log("INDEX_POOLS", address(pools));
         console2.log("INDEX_POOLS_AUX", pools.aux());
@@ -108,6 +114,11 @@ contract DeployRemoteTreasury is Script {
         if (address(poolManager).code.length == 0) revert MissingPoolManager();
         if (weth.code.length == 0) revert MissingWeth();
         if (homeTreasury == address(0)) revert MissingHomeTreasury();
+        // The treasury must trade at the same pool manager and in the same WETH as the hook
+        // its authority runs.
+        HookAuthority hookAuthority = HookAuthority(address(authority));
+        if (hookAuthority.poolManager() != address(poolManager)) revert WrongPoolManager();
+        if (hookAuthority.backingAsset() != weth) revert WrongWeth();
     }
 
     /// Unset, the pool manager alone; given, it must be in the list.

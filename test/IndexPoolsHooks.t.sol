@@ -232,9 +232,15 @@ contract IndexPoolsHooksTest is IndexPoolsHooksBase {
         assertEq(plain.afterCount(), 1, "after ran");
     }
 
+    /// A codeless hook cannot be approved; one whose code is gone after its pool was made
+    /// keeps both flags and reverts every swap.
     function testCodelessHookKeepsBothFlagsAndRevertsOnSwap() public {
         address codeless = makeAddr("codeless");
-        (uint256 id, address[] memory list) = _fresh(codeless);
+        vm.expectRevert(IndexPoolsState.InvalidHook.selector);
+        pools.setHookApproved(codeless, true);
+        PoolsPlainHook gone = new PoolsPlainHook();
+        (uint256 id, address[] memory list) = _fresh(address(gone));
+        vm.etch(address(gone), "");
         assertTrue(pools.pool(id).callsBefore, "callsBefore");
         assertTrue(pools.pool(id).callsAfter, "callsAfter");
         vm.expectRevert();

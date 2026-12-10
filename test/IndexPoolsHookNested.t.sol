@@ -141,7 +141,9 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         _fundAll(address(mine), otherList, 1e30);
         mine.arm(
             abi.encodeCall(IndexPools.swap, (_one(idMine, list, 1e18), address(mine), FAR)),
-            abi.encodeCall(IndexPools.swap, (_one(idOther, otherList, 1e18), address(mine), FAR))
+            abi.encodeCall(
+                IndexPools.swap, (_one(idOther, otherList, 1e18), address(mine), FAR)
+            )
         );
         uint256 otherBalance = pools.balances(idOther)[0];
         pools.swap(_one(idMine, list, 1e18), address(this), FAR);
