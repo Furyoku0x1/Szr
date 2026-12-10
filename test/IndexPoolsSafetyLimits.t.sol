@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
@@ -29,11 +30,11 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
         (address[] memory two, uint256 id) = _fresh(18, 18);
         uint256[] memory amounts = _flat(2, 1e9);
         amounts[0] = 1e9 - 1;
-        vm.expectRevert(IndexPools.StartTooSmall.selector);
+        vm.expectRevert(IndexPoolsState.StartTooSmall.selector);
         pools.start(id, amounts, 1e12, FAR);
         amounts[0] = 1e9;
         amounts[1] = 1e9 - 1;
-        vm.expectRevert(IndexPools.StartTooSmall.selector);
+        vm.expectRevert(IndexPoolsState.StartTooSmall.selector);
         pools.start(id, amounts, 1e12, FAR);
         amounts[1] = 1e9;
         pools.start(id, amounts, 1e12, FAR);
@@ -46,7 +47,7 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
         (, uint256 id) = _fresh(6, 6);
         uint256[] memory amounts = _flat(2, 1000);
         amounts[1] = 999;
-        vm.expectRevert(IndexPools.StartTooSmall.selector);
+        vm.expectRevert(IndexPoolsState.StartTooSmall.selector);
         pools.start(id, amounts, 1e12, FAR);
         amounts[1] = 1000;
         pools.start(id, amounts, 1e12, FAR);
@@ -56,11 +57,11 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
         (, uint256 id) = _fresh(18, 18);
         uint256[] memory amounts = _flat(2, 1e33);
         uint256 least = pools.MIN_START_SHARES();
-        vm.expectRevert(IndexPools.InvalidShares.selector);
+        vm.expectRevert(IndexPoolsState.InvalidShares.selector);
         pools.start(id, amounts, least - 1, FAR);
-        vm.expectRevert(IndexPools.InvalidShares.selector);
+        vm.expectRevert(IndexPoolsState.InvalidShares.selector);
         pools.start(id, amounts, MAX + 1, FAR);
-        vm.expectRevert(IndexPools.InvalidShares.selector);
+        vm.expectRevert(IndexPoolsState.InvalidShares.selector);
         pools.start(id, amounts, 0, FAR);
         pools.start(id, amounts, least, FAR);
     }
@@ -80,14 +81,14 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
                 vm.revertToState(snap);
                 snap = vm.snapshotState();
             } catch (bytes memory reason) {
-                assertEq(_selector(reason), IndexPools.InvalidShares.selector);
+                assertEq(_selector(reason), IndexPoolsState.InvalidShares.selector);
                 high = mid;
             }
         }
         assertGt(low, 9e14, "about 1e9 * 1e18 / 1e12");
         assertLt(low, 11e14);
         pools.start(id, amounts, low, FAR);
-        assertGe(pools.growthIndex(id), pools.MIN_START_INDEX());
+        assertGe(_growthIndex(id), pools.MIN_START_INDEX());
     }
 
     // ---------------------------------------------------------------- dead shares
@@ -102,7 +103,7 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
         assertEq(pools.totalSupply(id), pools.DEAD_SHARES(), "only the dead shares are left");
         assertEq(share.balanceOf(address(this)), 0);
         assertEq(pools.balances(id)[0], 1e9 * 1e6 / 1e12, "their part of each token stays");
-        assertGt(pools.growthIndex(id), 0);
+        assertGt(_growthIndex(id), 0);
         vm.expectRevert();
         pools.exit(id, 1, _zeros(2), _none(), FAR);
         uint256[] memory need = pools.previewJoin(id, 1e6);
@@ -121,11 +122,11 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
     function testSupplyCapAtStartAndJoin() public {
         uint256 id = _capped(MAX - 5);
         assertEq(pools.totalSupply(id), MAX - 5);
-        vm.expectRevert(IndexPools.InvalidShares.selector);
+        vm.expectRevert(IndexPoolsState.InvalidShares.selector);
         pools.join(id, 6, _maxes(2), FAR);
         pools.join(id, 5, _maxes(2), FAR);
         assertEq(pools.totalSupply(id), MAX);
-        vm.expectRevert(IndexPools.InvalidShares.selector);
+        vm.expectRevert(IndexPoolsState.InvalidShares.selector);
         pools.join(id, 1, _maxes(2), FAR);
         pools.exit(id, 1e30, _zeros(2), _none(), FAR);
         pools.join(id, 1e30, _maxes(2), FAR);
@@ -139,7 +140,7 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
         (, uint256 out) = _swapSingle(id, two[0], two[1], 1e30, true);
         assertGt(out, 0);
         assertGt(pools.feesPerShare(id, two[0]), 0);
-        assertGt(pools.growthIndex(id), 0);
+        assertGt(_growthIndex(id), 0);
     }
 
     // ---------------------------------------------------------------- decimals
@@ -176,13 +177,13 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
 
     function testTokenCountBounds() public {
         address[] memory nine = _tokens(_same(18, 9));
-        vm.expectRevert(IndexPools.InvalidTokenCount.selector);
+        vm.expectRevert(IndexPoolsState.InvalidTokenCount.selector);
         pools.create("N", "N", nine, _even(9), FEE, address(0), 0);
         address[] memory one = new address[](1);
         one[0] = nine[0];
         uint256[] memory whole = new uint256[](1);
         whole[0] = 1e18;
-        vm.expectRevert(IndexPools.InvalidTokenCount.selector);
+        vm.expectRevert(IndexPoolsState.InvalidTokenCount.selector);
         pools.create("N", "N", one, whole, FEE, address(0), 0);
     }
 
@@ -244,7 +245,7 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
 
     function testWeightBelowOnePercentIsRefused() public {
         address[] memory two = _tokens(_pair(18, 18));
-        vm.expectRevert(IndexPools.WeightTooLow.selector);
+        vm.expectRevert(IndexPoolsState.WeightTooLow.selector);
         pools.create("W", "W", two, _weights(1e16 - 1, 99e16 + 1), FEE, address(0), 0);
     }
 
@@ -253,9 +254,9 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
     function testNinetyNineOneSwapsDoNotLowerTheIndex() public {
         address[] memory two = _tokens(_pair(18, 18));
         uint256 id = _poolWithTokens(two, _weights(99e16, 1e16), _units(10_000, 10_000), FEE);
-        uint256 before = pools.growthIndex(id);
+        uint256 before = _growthIndex(id);
         _swapSingle(id, two[0], two[1], 1e18, true);
         _swapSingle(id, two[1], two[0], 1e16, true);
-        assertGe(pools.growthIndex(id) + before / 1e12, before, "no loss beyond the noise");
+        assertGe(_growthIndex(id) + before / 1e12, before, "no loss beyond the noise");
     }
 }

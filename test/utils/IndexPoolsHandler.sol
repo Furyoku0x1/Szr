@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IIndexPools } from "./IndexPoolsWorld.sol";
 import { IndexPoolsSink, Snap } from "./IndexPoolsHandlerBase.sol";
 import { IndexPoolsSwapHandler } from "./IndexPoolsSwapHandler.sol";
 
@@ -14,7 +15,7 @@ contract IndexPoolsHandler is IndexPoolsSwapHandler {
     uint256 internal constant ALL_POOLS = 0x1e;
 
     constructor(
-        IndexPools pools_,
+        IIndexPools pools_,
         address[] memory toks_,
         address[] memory actors_,
         IndexPoolsSink sink_

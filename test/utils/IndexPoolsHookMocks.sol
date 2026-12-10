@@ -5,7 +5,7 @@ import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IIndexHookCalls } from "../../src/interfaces/IIndexHook.sol";
 import { IIndexPoolsHook } from "../../src/interfaces/IIndexPoolsHook.sol";
 import { IndexPools } from "../../src/index/IndexPools.sol";
-import { IndexPoolsWorld } from "./IndexPoolsWorld.sol";
+import { IIndexPools, IndexPoolsWorld } from "./IndexPoolsWorld.sol";
 
 /// One recorded hook call: what the hook was given, who called it, and the first stored
 /// balance of the pool as the hook saw it.
@@ -72,7 +72,7 @@ contract PoolsHook is IIndexPoolsHook, IIndexHookCalls {
 
     error Other();
 
-    IndexPools public immutable pools;
+    IIndexPools public immutable pools;
     PoolsRelay public immutable relay;
     HookLog public log;
     uint256 public answer;
@@ -96,7 +96,7 @@ contract PoolsHook is IIndexPoolsHook, IIndexHookCalls {
     bytes public actRet;
     HookCall[] internal recorded;
 
-    constructor(IndexPools pools_) {
+    constructor(IIndexPools pools_) {
         pools = pools_;
         relay = new PoolsRelay();
     }
@@ -326,9 +326,9 @@ contract PoolsDoubtfulHook is IIndexPoolsHook {
 
 /// @notice Makes several swaps in one transaction, so transient state carries between them.
 contract PoolsDriver {
-    IndexPools public immutable pools;
+    IIndexPools public immutable pools;
 
-    constructor(IndexPools pools_) {
+    constructor(IIndexPools pools_) {
         pools = pools_;
     }
 

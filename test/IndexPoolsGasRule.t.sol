@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsHooksBase, PoolsHook } from "./utils/IndexPoolsHookMocks.sol";
 
 /// @notice Both sides of `full = hookGas * 64 / 63 + HOOK_CALL_GAS`, measured by calling the
@@ -60,7 +61,7 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         assertLt(edge, full + (amsterdam ? 1_500_000 : 250_000), "and little else");
         (bool ok, bytes4 reason) = _run(PoolsHook.Mode.Record, PoolsHook.Mode.Record, edge - 1);
         assertFalse(ok, "one short fails");
-        assertEq(reason, IndexPools.InsufficientGas.selector, "InsufficientGas");
+        assertEq(reason, IndexPoolsState.InsufficientGas.selector, "InsufficientGas");
         (ok,) = address(pools).call{ gas: edge }(data);
         assertTrue(ok, "at the edge it passes");
         assertEq(hook.beforeCount(), 1, "before ran");
@@ -76,12 +77,15 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         uint256 afterEdge = _search(data, 100_000, 10_000_000);
         assertGt(afterEdge, beforeEdge, "the after call comes later, so needs more");
         _fails(
-            PoolsHook.Mode.Record, beforeEdge, IndexPools.InsufficientGas.selector, "after only"
+            PoolsHook.Mode.Record,
+            beforeEdge,
+            IndexPoolsState.InsufficientGas.selector,
+            "after only"
         );
         _fails(
             PoolsHook.Mode.Record,
             afterEdge - 1,
-            IndexPools.InsufficientGas.selector,
+            IndexPoolsState.InsufficientGas.selector,
             "after edge"
         );
         _passes(PoolsHook.Mode.Record, afterEdge, "after edge passes");
@@ -95,7 +99,7 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         _fails(
             PoolsHook.Mode.Record,
             beforeEdge,
-            IndexPools.InsufficientGas.selector,
+            IndexPoolsState.InsufficientGas.selector,
             "both, short"
         );
     }
@@ -105,7 +109,7 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         hook.setMode(PoolsHook.Mode.Burn);
         uint256 edge = _search(data, 100_000, 30_000_000);
         assertGt(edge, 2 * uint256(H), "two burned allowances at least");
-        _fails(PoolsHook.Mode.Burn, edge - 1, IndexPools.InsufficientGas.selector, "short");
+        _fails(PoolsHook.Mode.Burn, edge - 1, IndexPoolsState.InsufficientGas.selector, "short");
         PoolsHook.Mode[4] memory modes = [
             PoolsHook.Mode.Burn,
             PoolsHook.Mode.Revert,
@@ -126,20 +130,23 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         uint256 edge = _search(data, 100_000, 10_000_000);
         assertGe(edge, _full(H), "the edge is the full allowance");
         uint256 short = edge - 1;
-        bytes4 insufficient = IndexPools.InsufficientGas.selector;
+        bytes4 insufficient = IndexPoolsState.InsufficientGas.selector;
         _fails(PoolsHook.Mode.Revert, short, insufficient, "revert");
         _fails(PoolsHook.Mode.Other, short, insufficient, "other error");
         _fails(PoolsHook.Mode.HugeRevert, short, insufficient, "huge revert");
         _fails(PoolsHook.Mode.BlockLong, short, insufficient, "blocked with extra bytes");
         _fails(PoolsHook.Mode.Burn, short, insufficient, "out of gas");
-        _fails(PoolsHook.Mode.Block, short, IndexPools.HookBlocked.selector, "blocked");
+        _fails(PoolsHook.Mode.Block, short, IndexPoolsState.HookBlocked.selector, "blocked");
         _passes(PoolsHook.Mode.Record, short, "a hook that succeeds");
         _passes(PoolsHook.Mode.Huge, short, "huge return data");
         _passes(PoolsHook.Mode.Revert, edge, "full on hand: failure ignored");
         _passes(PoolsHook.Mode.Other, edge, "full on hand: other ignored");
         _passes(PoolsHook.Mode.Burn, edge + RICH, "full on hand: burning ignored");
         _fails(
-            PoolsHook.Mode.Block, edge + RICH, IndexPools.HookBlocked.selector, "still blocks"
+            PoolsHook.Mode.Block,
+            edge + RICH,
+            IndexPoolsState.HookBlocked.selector,
+            "still blocks"
         );
     }
 
@@ -166,7 +173,7 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         hook.setMode(PoolsHook.Mode.Revert);
         uint256 edge = _search(data, 100_000, 10_000_000);
         uint256 short = edge - 1;
-        bytes4 insufficient = IndexPools.InsufficientGas.selector;
+        bytes4 insufficient = IndexPoolsState.InsufficientGas.selector;
         _fails(PoolsHook.Mode.Revert, short, insufficient, "revert");
         _fails(PoolsHook.Mode.Other, short, insufficient, "other error");
         _fails(PoolsHook.Mode.Burn, short, insufficient, "out of gas");
@@ -189,7 +196,7 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         uint256 edge = _search(data, 100_000, 10_000_000);
         (bool ok, bytes4 reason) = _run(record, revert_, edge - 1);
         assertFalse(ok, "short at the after call");
-        assertEq(reason, IndexPools.InsufficientGas.selector, "InsufficientGas");
+        assertEq(reason, IndexPoolsState.InsufficientGas.selector, "InsufficientGas");
         (ok,) = _run(record, record, edge - 1);
         assertTrue(ok, "an after hook that succeeds");
         hook.setModes(record, record);
@@ -216,6 +223,6 @@ contract IndexPoolsGasRuleTest is IndexPoolsHooksBase {
         assertTrue(ok, "plenty of gas: sixteen burned calls and a swap");
         (ok, ret) = _probe(call_, 1_000_000);
         assertFalse(ok, "short");
-        assertEq(_selector(ret), IndexPools.InsufficientGas.selector, "InsufficientGas");
+        assertEq(_selector(ret), IndexPoolsState.InsufficientGas.selector, "InsufficientGas");
     }
 }

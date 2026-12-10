@@ -18,9 +18,14 @@ interface IIndexPoolsShare {
 /// @notice Per-pool ERC-20 share deployed as a minimal-proxy clone by `IndexPools`.
 /// @dev Supply lives in `IndexPools`, so `totalSupply()` reads from it under its read-reentrancy
 /// guard. Transfers settle both sides' claimable fees and move the sender's proportional fees
-/// before balances move; mints and burns are settled inside `IndexPools` before calling in, so
-/// they do not call back.
+/// before balances move; mints, burns and `poolsMove` are settled inside `IndexPools` before
+/// calling in, so they do not call back.
 contract IndexShare is ERC20 {
+    /// Transient flag set only during `poolsMove` so `_beforeTokenTransfer` skips `shareMoved`:
+    /// `uint256(keccak256("IndexShare.inPoolsMove")) - 1`.
+    uint256 private constant _IN_POOLS_MOVE_SLOT =
+        0xe103908e14b8667a426b01db27022f6dbb3d0919c0a200e1af98b6b02ff1d33c;
+
     address public immutable pools;
     uint256 internal poolId;
     string internal tokenName;
@@ -59,6 +64,7 @@ contract IndexShare is ERC20 {
 
     function transfer(address to, uint256 amount) public override returns (bool) {
         if (to == address(0)) revert InvalidRecipient();
+        if (to == pools) revert InvalidRecipient();
         return super.transfer(to, amount);
     }
 
@@ -68,6 +74,7 @@ contract IndexShare is ERC20 {
         returns (bool)
     {
         if (to == address(0)) revert InvalidRecipient();
+        if (to == pools) revert InvalidRecipient();
         return super.transferFrom(from, to, amount);
     }
 
@@ -81,6 +88,23 @@ contract IndexShare is ERC20 {
         _burn(from, amount);
     }
 
+    /// @notice Moves shares into or out of `pools` without calling back into `shareMoved`.
+    /// Exactly one side must be `pools`; a pull spends the payer's allowance to `pools`.
+    function poolsMove(address from, address to, uint256 amount) external {
+        if (msg.sender != pools) revert NotPools();
+        if (from == address(0)) revert InvalidRecipient();
+        if (to == address(0)) revert InvalidRecipient();
+        if (from == to) revert InvalidRecipient();
+        if (to == pools) {
+            _spendAllowance(from, pools, amount);
+        } else {
+            if (from != pools) revert InvalidRecipient();
+        }
+        _setInPoolsMove(true);
+        _transfer(from, to, amount);
+        _setInPoolsMove(false);
+    }
+
     /// Shares carry no built-in Permit2 allowance, as with `Szr` and `IndexPool`.
     function _givePermit2InfiniteAllowance() internal pure override returns (bool) {
         return false;
@@ -92,6 +116,24 @@ contract IndexShare is ERC20 {
         if (from == address(0)) return;
         if (to == address(0)) return;
         if (from == to) return;
+        if (from == pools) {
+            if (_inPoolsMove()) return;
+        }
+        if (to == pools) {
+            if (_inPoolsMove()) return;
+        }
         IIndexPoolsShare(pools).shareMoved(from, balanceOf(from), to, balanceOf(to), amount);
+    }
+
+    function _inPoolsMove() internal view returns (bool active) {
+        assembly ("memory-safe") {
+            active := tload(_IN_POOLS_MOVE_SLOT)
+        }
+    }
+
+    function _setInPoolsMove(bool active) internal {
+        assembly ("memory-safe") {
+            tstore(_IN_POOLS_MOVE_SLOT, active)
+        }
     }
 }

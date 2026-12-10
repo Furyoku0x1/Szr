@@ -5,6 +5,8 @@ import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
@@ -159,7 +161,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
 
         // Non-creator with full funding and approval is refused.
         vm.prank(alice);
-        vm.expectRevert(IndexPools.NotCreator.selector);
+        vm.expectRevert(IndexPoolsState.NotCreator.selector);
         pools.start(id, amounts, 1e24, FAR);
         assertFalse(pools.pool(id).started);
 
@@ -168,12 +170,12 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         assertTrue(pools.pool(id).started);
 
         // Second start by creator reverts AlreadyStarted.
-        vm.expectRevert(IndexPools.AlreadyStarted.selector);
+        vm.expectRevert(IndexPoolsState.AlreadyStarted.selector);
         pools.start(id, amounts, 1e24, FAR);
 
         // Non-creator still reverts NotCreator.
         vm.prank(alice);
-        vm.expectRevert(IndexPools.NotCreator.selector);
+        vm.expectRevert(IndexPoolsState.NotCreator.selector);
         pools.start(id, amounts, 1e24, FAR);
     }
 
@@ -184,10 +186,10 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         uint256 id = _create(list, _equal(2), FEE, address(0), 0);
         _fundAll(address(this), list, MAX128 + 1e24);
 
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.start(id, _twoAmounts(MAX128 + 1, 1e24), 1e24, FAR);
 
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.start(id, _twoAmounts(1e24, MAX128 + 1), 1e24, FAR);
 
         // Exact uint128 max succeeds.
@@ -202,7 +204,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         pools.start(id, _twoAmounts(MAX128 - 10e30, 1e24), 1e24, FAR);
 
         // Pushing stored alone past uint128 max reverts.
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.join(id, 1e18, _maxes(2), FAR);
 
         // Unreleased donation counts toward the cap: stored + amount fits, stored + unreleased
@@ -215,7 +217,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         assertLe(need[0], MAX128 - stored, "stored alone would fit");
         assertGt(need[0], MAX128 - stored - unrel, "stored plus unreleased overflows");
 
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.join(id, 2e16, _maxes(2), FAR);
 
         // A join that fits under stored + unreleased succeeds.
@@ -230,7 +232,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         pools.start(id, _twoAmounts(MAX128 - 1e30, 1e24), 1e24, FAR);
 
         // Pushing stored + donation past uint128 max reverts.
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.donate(id, list[0], 1e30 + 1);
 
         // First donation leaves 4.2e29 unreleased, leaving 5.8e29 of cap headroom.
@@ -238,7 +240,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         assertEq(pools.unreleased(id, list[0]), 4.2e29);
 
         // One wei over the remaining stored + unreleased headroom reverts.
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.donate(id, list[0], 5.8e29 + 1);
 
         // Exact remaining headroom succeeds.
@@ -377,7 +379,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
             uint256 shares = bound(actSeed, 1e18, 1e23);
             return (
                 address(pools),
-                abi.encodeCall(IndexPools.join, (ctx.idHooked, shares, _maxes(2), FAR))
+                abi.encodeCall(IndexPoolsAux.join, (ctx.idHooked, shares, _maxes(2), FAR))
             );
         }
         if (action == 1) {
@@ -386,7 +388,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
             return (
                 address(pools),
                 abi.encodeCall(
-                    IndexPools.exit, (ctx.idHooked, shares, _zeros(2), deferring, FAR)
+                    IndexPoolsAux.exit, (ctx.idHooked, shares, _zeros(2), deferring, FAR)
                 )
             );
         }
@@ -394,13 +396,15 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
             uint256 amount = bound(actSeed, 1, 5_000) * _unit(ctx.toks[0]);
             return (
                 address(pools),
-                abi.encodeCall(IndexPools.donate, (ctx.idHooked, ctx.toks[0], amount))
+                abi.encodeCall(IndexPoolsAux.donate, (ctx.idHooked, ctx.toks[0], amount))
             );
         }
         if (action == 3) {
             return (
                 address(pools),
-                abi.encodeCall(IndexPools.collect, (ctx.idHooked, pools.tokens(ctx.idHooked)))
+                abi.encodeCall(
+                    IndexPoolsAux.collect, (ctx.idHooked, pools.tokens(ctx.idHooked))
+                )
             );
         }
         if (action == 4) {

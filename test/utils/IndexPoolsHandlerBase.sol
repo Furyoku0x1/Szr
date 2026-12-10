@@ -6,6 +6,8 @@ import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexMath } from "../../src/index/IndexMath.sol";
 import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
+import { IIndexPools } from "./IndexPoolsWorld.sol";
 
 /// @notice A contract holder of shares that never collects: it can only pass shares on.
 contract IndexPoolsSink {
@@ -63,7 +65,7 @@ abstract contract IndexPoolsHandlerBase is Test {
     uint256 internal constant K_TRANSFER = 2;
     uint256 internal constant K_COLLECT = 3;
 
-    IndexPools internal pools;
+    IIndexPools internal pools;
     IndexPoolsSink internal sink;
     /// The transfer being checked: its pool, the sender's balance before and the amount.
     uint256 internal moveId;
@@ -147,9 +149,9 @@ abstract contract IndexPoolsHandlerBase is Test {
 
     /// The refusals a swap may legitimately give for the random amounts the handler picks.
     function _tolerated(bytes4 selector) internal pure returns (bool) {
-        if (selector == IndexPools.OutflowLimit.selector) return true;
-        if (selector == IndexPools.BalanceTooLow.selector) return true;
-        if (selector == IndexPools.TradeTooSmall.selector) return true;
+        if (selector == IndexPoolsState.OutflowLimit.selector) return true;
+        if (selector == IndexPoolsState.BalanceTooLow.selector) return true;
+        if (selector == IndexPoolsState.TradeTooSmall.selector) return true;
         if (selector == IndexMath.MaxOutRatio.selector) return true;
         return selector == IndexMath.MaxInRatio.selector;
     }

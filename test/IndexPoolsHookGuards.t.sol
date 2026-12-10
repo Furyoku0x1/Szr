@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsHooksBase, PoolsHook } from "./utils/IndexPoolsHookMocks.sol";
 
 /// @notice Everything a swap is refused for before any hook is called, hook approval, and
@@ -68,7 +69,7 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
 
     function testGuardWorks() public {
         _guarded();
-        vm.expectRevert(IndexPools.HookBlocked.selector);
+        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
         pools.swap(_single(_good()), address(this), FAR);
     }
 
@@ -76,48 +77,54 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
 
     function testExpiredAndBadRecipientRefusedBeforeHooks() public {
         _guarded();
-        vm.expectRevert(IndexPools.Expired.selector);
+        vm.expectRevert(IndexPoolsState.Expired.selector);
         pools.swap(_single(_good()), address(this), block.timestamp - 1);
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.swap(_single(_good()), address(pools), FAR);
     }
 
     function testStepCountRefusedBeforeHooks() public {
         _guarded();
-        _refused(new IndexPools.Step[](0), IndexPools.InvalidStepCount.selector);
+        _refused(new IndexPools.Step[](0), IndexPoolsState.InvalidStepCount.selector);
         IndexPools.Step[] memory nine = new IndexPools.Step[](9);
         for (uint256 i; i < 9; i++) {
             nine[i] = _good();
         }
-        _refused(nine, IndexPools.InvalidStepCount.selector);
+        _refused(nine, IndexPoolsState.InvalidStepCount.selector);
     }
 
     function testUnknownAndUnstartedPoolRefusedBeforeHooks() public {
         _guarded();
         IndexPools.Step memory zero = _good();
         zero.id = 0;
-        _refused(_single(zero), IndexPools.UnknownPool.selector);
+        _refused(_single(zero), IndexPoolsState.UnknownPool.selector);
         IndexPools.Step memory beyond = _good();
         beyond.id = pools.poolCount() + 1;
-        _refused(_single(beyond), IndexPools.UnknownPool.selector);
+        _refused(_single(beyond), IndexPoolsState.UnknownPool.selector);
         address[] memory list = _tokens(_same(18, 2));
         uint256 idle = pools.create("I", "I", list, _equal(2), FEE, address(guard), GAS);
         IndexPools.Step memory unstarted = _good();
         unstarted.id = idle;
-        _refused(_single(unstarted), IndexPools.NotStarted.selector);
+        _refused(_single(unstarted), IndexPoolsState.NotStarted.selector);
     }
 
     function testTokenPairRefusedBeforeHooks() public {
         _guarded();
-        _refused(_single(_step(glist[0], glist[0], 1e18, true)), IndexPools.SameToken.selector);
-        _refused(_single(_step(NOBODY, glist[1], 1e18, true)), IndexPools.UnknownToken.selector);
-        _refused(_single(_step(glist[0], NOBODY, 1e18, true)), IndexPools.UnknownToken.selector);
+        _refused(
+            _single(_step(glist[0], glist[0], 1e18, true)), IndexPoolsState.SameToken.selector
+        );
+        _refused(
+            _single(_step(NOBODY, glist[1], 1e18, true)), IndexPoolsState.UnknownToken.selector
+        );
+        _refused(
+            _single(_step(glist[0], NOBODY, 1e18, true)), IndexPoolsState.UnknownToken.selector
+        );
     }
 
     function testChainRulesRefusedBeforeHooks() public {
         _guarded();
         uint256 chain = pools.CHAIN();
-        bytes4 bad = IndexPools.InvalidChain.selector;
+        bytes4 bad = IndexPoolsState.InvalidChain.selector;
         // First step.
         _refused(_single(_step(glist[0], glist[1], chain, true)), bad);
         // Not exact-in.
@@ -131,14 +138,14 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         _guarded();
         IndexPools.Step memory unknown = _good();
         unknown.id = pools.poolCount() + 1;
-        _refused(_listOf(_good(), unknown), IndexPools.UnknownPool.selector);
+        _refused(_listOf(_good(), unknown), IndexPoolsState.UnknownPool.selector);
         _refused(
             _listOf(_good(), _step(glist[1], glist[1], 1e18, true)),
-            IndexPools.SameToken.selector
+            IndexPoolsState.SameToken.selector
         );
         _refused(
             _listOf(_good(), _step(glist[0], glist[1], pools.CHAIN(), true)),
-            IndexPools.InvalidChain.selector
+            IndexPoolsState.InvalidChain.selector
         );
     }
 
@@ -150,7 +157,9 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         vm.expectCall(
             address(guard), abi.encodeWithSelector(IIndexPoolsHook.afterSwap.selector), 0
         );
-        _refused(_single(_step(glist[0], glist[0], 1e18, true)), IndexPools.SameToken.selector);
+        _refused(
+            _single(_step(glist[0], glist[0], 1e18, true)), IndexPoolsState.SameToken.selector
+        );
     }
 
     // ---------------------------------------------------------------- approval
@@ -171,44 +180,44 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         PoolsHook hook = _newHook();
         address[] memory list = _tokens(_same(18, 2));
         uint256[] memory weights = _equal(2);
-        vm.expectRevert(IndexPools.HookNotApproved.selector);
+        vm.expectRevert(IndexPoolsState.HookNotApproved.selector);
         pools.create("I", "I", list, weights, FEE, address(hook), GAS);
         pools.setOpenHooks(true);
         uint256 id = pools.create("I", "I", list, weights, FEE, address(hook), 123_456);
         assertEq(pools.pool(id).hookGas, 123_456, "the creator's gas");
         assertFalse(pools.pool(id).hookApproved, "not approved");
-        vm.expectRevert(IndexPools.InvalidHookGas.selector);
+        vm.expectRevert(IndexPoolsState.InvalidHookGas.selector);
         pools.create("I", "I", list, weights, FEE, address(hook), 0);
-        vm.expectRevert(IndexPools.InvalidHookGas.selector);
+        vm.expectRevert(IndexPoolsState.InvalidHookGas.selector);
         pools.create("I", "I", list, weights, FEE, address(hook), 8_000_001);
         id = pools.create("I", "I", list, weights, FEE, address(hook), 8_000_000);
         assertEq(pools.pool(id).hookGas, 8_000_000, "the most");
         pools.setOpenHooks(false);
-        vm.expectRevert(IndexPools.HookNotApproved.selector);
+        vm.expectRevert(IndexPoolsState.HookNotApproved.selector);
         pools.create("I", "I", list, weights, FEE, address(hook), GAS);
     }
 
     function testOnlyTheManagerSetsApprovals() public {
         PoolsHook hook = _newHook();
         vm.startPrank(alice);
-        vm.expectRevert(IndexPools.NotManager.selector);
+        vm.expectRevert(IndexPoolsState.NotManager.selector);
         pools.setHookApproved(address(hook), GAS);
-        vm.expectRevert(IndexPools.NotManager.selector);
+        vm.expectRevert(IndexPoolsState.NotManager.selector);
         pools.setOpenHooks(true);
         vm.stopPrank();
         liquidity.setManager(alice);
-        vm.expectRevert(IndexPools.NotManager.selector);
+        vm.expectRevert(IndexPoolsState.NotManager.selector);
         pools.setOpenHooks(true);
         vm.startPrank(alice);
         vm.expectEmit(true, false, false, true, address(pools));
-        emit IndexPools.HookApproved(address(hook), GAS);
+        emit IndexPoolsState.HookApproved(address(hook), GAS);
         pools.setHookApproved(address(hook), GAS);
         vm.expectEmit(false, false, false, true, address(pools));
-        emit IndexPools.OpenHooksSet(true);
+        emit IndexPoolsState.OpenHooksSet(true);
         pools.setOpenHooks(true);
-        vm.expectRevert(IndexPools.ZeroAddress.selector);
+        vm.expectRevert(IndexPoolsState.ZeroAddress.selector);
         pools.setHookApproved(address(0), GAS);
-        vm.expectRevert(IndexPools.InvalidHookGas.selector);
+        vm.expectRevert(IndexPoolsState.InvalidHookGas.selector);
         pools.setHookApproved(address(hook), 8_000_001);
         vm.stopPrank();
         assertEq(pools.approvedHookGas(address(hook)), GAS, "set");
@@ -222,9 +231,9 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         assertTrue(pools.pool(id).hookApproved, "still approved");
         assertEq(pools.pool(id).hookGas, GAS, "still its gas");
         hook.setMode(PoolsHook.Mode.Block);
-        vm.expectRevert(IndexPools.HookBlocked.selector);
+        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
         pools.swap(_one(id, list, 1e18), address(this), FAR);
-        vm.expectRevert(IndexPools.HookNotApproved.selector);
+        vm.expectRevert(IndexPoolsState.HookNotApproved.selector);
         pools.create("I", "I", list, _equal(2), FEE, address(hook), GAS);
     }
 
@@ -241,7 +250,7 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         PoolsHook hook = _newHook();
         hook.setMode(PoolsHook.Mode.Block);
         (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
-        vm.expectRevert(IndexPools.HookBlocked.selector);
+        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
         pools.swap(_one(id, list, 1e18), address(this), FAR);
     }
 

@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import { Vm } from "forge-std/Vm.sol";
 import { IndexMath } from "../src/index/IndexMath.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice Spec "Swaps": every revert of the step rules, per-step limits, the per-step
@@ -33,23 +34,23 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
 
     function testExpired() public {
         vm.warp(1000);
-        vm.expectRevert(IndexPools.Expired.selector);
+        vm.expectRevert(IndexPoolsState.Expired.selector);
         pools.swap(_one(_good()), bob, 999);
         pools.swap(_one(_good()), bob, 1000);
     }
 
     function testRecipientMayNotBeTheContract() public {
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.swap(_one(_good()), address(pools), FAR);
     }
 
     function testStepCountBounds() public {
-        _expect(IndexPools.InvalidStepCount.selector, new IndexPools.Step[](0));
+        _expect(IndexPoolsState.InvalidStepCount.selector, new IndexPools.Step[](0));
         IndexPools.Step[] memory many = new IndexPools.Step[](9);
         for (uint256 i; i < 9; i++) {
             many[i] = _good();
         }
-        _expect(IndexPools.InvalidStepCount.selector, many);
+        _expect(IndexPoolsState.InvalidStepCount.selector, many);
         IndexPools.Step[] memory eight = new IndexPools.Step[](8);
         for (uint256 i; i < 8; i++) {
             eight[i] = _good();
@@ -61,43 +62,52 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
 
     function testUnknownPoolInAnyStep() public {
         uint256 past = pools.poolCount() + 1;
-        _expect(IndexPools.UnknownPool.selector, _one(_step(0, list[0], list[1], 1e18, true)));
         _expect(
-            IndexPools.UnknownPool.selector, _one(_step(past, list[0], list[1], 1e18, true))
+            IndexPoolsState.UnknownPool.selector, _one(_step(0, list[0], list[1], 1e18, true))
+        );
+        _expect(
+            IndexPoolsState.UnknownPool.selector,
+            _one(_step(past, list[0], list[1], 1e18, true))
         );
         IndexPools.Step[] memory later =
             _two(_good(), _step(past, list[0], list[1], 1e18, true));
-        _expect(IndexPools.UnknownPool.selector, later);
+        _expect(IndexPoolsState.UnknownPool.selector, later);
     }
 
     function testUnstartedPoolIsRefused() public {
         uint256 fresh = _create(_pairOf(list[0], list[1]), _equal(2), FEE, address(0), 0);
         _expect(
-            IndexPools.NotStarted.selector, _one(_step(fresh, list[0], list[1], 1e18, true))
+            IndexPoolsState.NotStarted.selector,
+            _one(_step(fresh, list[0], list[1], 1e18, true))
         );
     }
 
     function testSameTokenAndUnknownToken() public {
         address stranger = makeAddr("stranger");
-        _expect(IndexPools.SameToken.selector, _one(_step(id, list[0], list[0], 1e18, true)));
         _expect(
-            IndexPools.UnknownToken.selector, _one(_step(id, stranger, list[0], 1e18, true))
+            IndexPoolsState.SameToken.selector, _one(_step(id, list[0], list[0], 1e18, true))
         );
         _expect(
-            IndexPools.UnknownToken.selector, _one(_step(id, list[0], stranger, 1e18, true))
+            IndexPoolsState.UnknownToken.selector,
+            _one(_step(id, stranger, list[0], 1e18, true))
+        );
+        _expect(
+            IndexPoolsState.UnknownToken.selector,
+            _one(_step(id, list[0], stranger, 1e18, true))
         );
     }
 
     function testChainRules() public {
         uint256 chain = pools.CHAIN();
         _expect(
-            IndexPools.InvalidChain.selector, _one(_step(id, list[0], list[1], chain, true))
+            IndexPoolsState.InvalidChain.selector,
+            _one(_step(id, list[0], list[1], chain, true))
         );
         IndexPools.Step memory notExactIn =
             IndexPools.Step(id, list[1], list[2], chain, false, FAR);
-        _expect(IndexPools.InvalidChain.selector, _two(_good(), notExactIn));
+        _expect(IndexPoolsState.InvalidChain.selector, _two(_good(), notExactIn));
         IndexPools.Step memory wrongToken = _step(id, list[0], list[2], chain, true);
-        _expect(IndexPools.InvalidChain.selector, _two(_good(), wrongToken));
+        _expect(IndexPoolsState.InvalidChain.selector, _two(_good(), wrongToken));
         IndexPools.Step memory right = _step(id, list[1], list[2], chain, true);
         (uint256[] memory ins, uint256[] memory outs) = _run(_two(_good(), right), bob);
         assertEq(ins[1], outs[0]);
@@ -106,12 +116,12 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
     /// Checks run in a fixed order: the deadline, the recipient, the count, then each step.
     function testValidationOrder() public {
         vm.warp(1000);
-        vm.expectRevert(IndexPools.Expired.selector);
+        vm.expectRevert(IndexPoolsState.Expired.selector);
         pools.swap(new IndexPools.Step[](0), address(pools), 999);
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.swap(new IndexPools.Step[](0), address(pools), FAR);
         IndexPools.Step[] memory bad = _two(_good(), _step(0, list[0], list[0], 1e18, true));
-        _expect(IndexPools.UnknownPool.selector, bad);
+        _expect(IndexPoolsState.UnknownPool.selector, bad);
     }
 
     /// A failing later step undoes the earlier ones: nothing is booked and nothing moves.
@@ -119,7 +129,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         uint256[] memory before = pools.balances(id);
         uint256 held = _balanceOf(list[0], address(pools));
         IndexPools.Step memory bad = IndexPools.Step(id, list[1], list[2], 1e18, true, FAR);
-        _expect(IndexPools.Slippage.selector, _two(_good(), bad));
+        _expect(IndexPoolsState.Slippage.selector, _two(_good(), bad));
         assertEq(pools.balances(id)[0], before[0]);
         assertEq(pools.balances(id)[1], before[1]);
         assertEq(_balanceOf(list[0], address(pools)), held);
@@ -136,7 +146,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 seen;
         for (uint256 i; i < logs.length; i++) {
-            if (logs[i].topics[0] != IndexPools.Swapped.selector) continue;
+            if (logs[i].topics[0] != IndexPoolsState.Swapped.selector) continue;
             assertEq(uint256(logs[i].topics[1]), id);
             assertEq(address(uint160(uint256(logs[i].topics[2]))), steps[seen].tokenIn);
             assertEq(address(uint160(uint256(logs[i].topics[3]))), steps[seen].tokenOut);
@@ -156,7 +166,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         (, uint256 out) = _quote(id, list[0], list[1], 100e18, true);
         IndexPools.Step memory step =
             IndexPools.Step(id, list[0], list[1], 100e18, true, out + 1);
-        _expect(IndexPools.Slippage.selector, _one(step));
+        _expect(IndexPoolsState.Slippage.selector, _one(step));
         step.limit = out;
         (, uint256[] memory outs) = _run(_one(step), bob);
         assertEq(outs[0], out);
@@ -166,7 +176,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         (uint256 amountIn,) = _quote(id, list[0], list[1], 100e18, false);
         IndexPools.Step memory step =
             IndexPools.Step(id, list[0], list[1], 100e18, false, amountIn - 1);
-        _expect(IndexPools.Slippage.selector, _one(step));
+        _expect(IndexPoolsState.Slippage.selector, _one(step));
         step.limit = amountIn;
         (uint256[] memory ins,) = _run(_one(step), bob);
         assertEq(ins[0], amountIn);
@@ -181,10 +191,10 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         (, uint256[] memory outs) = _run(_two(first, second), bob);
         vm.revertToState(snap);
         second.limit = outs[1] + 1;
-        _expect(IndexPools.Slippage.selector, _two(first, second));
+        _expect(IndexPoolsState.Slippage.selector, _two(first, second));
         second.limit = outs[1];
         first.limit = outs[0] + 1;
-        _expect(IndexPools.Slippage.selector, _two(first, second));
+        _expect(IndexPoolsState.Slippage.selector, _two(first, second));
         first.limit = outs[0];
         _run(_two(first, second), bob);
     }
@@ -192,15 +202,17 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
     /// The slippage of a step is on its own figures, not the swap's net.
     function testLimitIsPerStepNotPerNet() public {
         IndexPools.Step memory out = IndexPools.Step(id, list[0], list[1], 100e18, false, 1);
-        _expect(IndexPools.Slippage.selector, _two(out, _good()));
+        _expect(IndexPoolsState.Slippage.selector, _two(out, _good()));
     }
 
     function testTradeTooSmall() public {
         _expect(
-            IndexPools.TradeTooSmall.selector, _one(_step(id, list[0], list[1], 999_999, true))
+            IndexPoolsState.TradeTooSmall.selector,
+            _one(_step(id, list[0], list[1], 999_999, true))
         );
         _expect(
-            IndexPools.TradeTooSmall.selector, _one(_step(id, list[0], list[1], 999_999, false))
+            IndexPoolsState.TradeTooSmall.selector,
+            _one(_step(id, list[0], list[1], 999_999, false))
         );
         (, uint256 out) = _swapSingle(id, list[0], list[1], 1e7, true);
         assertGt(out, 0);
@@ -260,13 +272,15 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         uint256 small = _rawPool(two, _flat(2, 1e9), 1e12);
         pools.exit(small, 1e12 - 999_999_000, _zeros(2), _none(), FAR);
         assertEq(pools.balances(small)[0], 999_999, "just under");
-        vm.expectRevert(IndexPools.BalanceTooLow.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooLow.selector);
         pools.quoteSwap(small, list[0], list[1], 2e6, true);
         pools.join(small, 1000, _maxes(2), FAR);
         assertGe(pools.balances(small)[0], pools.MIN_BALANCE());
         (bool ok, bytes4 error) = _try(small, list[0], list[1], 2e6, true);
         assertFalse(ok);
-        assertTrue(error != IndexPools.BalanceTooLow.selector, "the minimum itself is enough");
+        assertTrue(
+            error != IndexPoolsState.BalanceTooLow.selector, "the minimum itself is enough"
+        );
     }
 
     // ---------------------------------------------------------------- BalanceTooHigh
@@ -292,7 +306,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
 
     function testPerStepBalanceTooHighWhileTheNetIsSmall() public {
         (uint256 heavy, uint256 normal) = _heavy();
-        _expect(IndexPools.BalanceTooHigh.selector, _cycle(heavy, normal, 1e21 + 1));
+        _expect(IndexPoolsState.BalanceTooHigh.selector, _cycle(heavy, normal, 1e21 + 1));
         uint256 held = _balanceOf(list[0], address(pools));
         (uint256[] memory ins, uint256[] memory outs) = _run(_cycle(heavy, normal, 1e21), bob);
         assertEq(ins[0], 1e21, "exactly what fits");
@@ -303,13 +317,16 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
     /// The same single trade without the cycle is refused as well, at the same amount.
     function testBalanceTooHighOnASingleStep() public {
         (uint256 heavy,) = _heavy();
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
+        _quote(heavy, list[0], list[1], 2e21, true);
         _expect(
-            IndexPools.BalanceTooHigh.selector, _one(_step(heavy, list[0], list[1], 2e21, true))
+            IndexPoolsState.BalanceTooHigh.selector,
+            _one(_step(heavy, list[0], list[1], 2e21, true))
         );
         IndexPools.Step memory out = _step(heavy, list[1], list[0], 2e21, false);
-        (uint256 needed,) = _quote(heavy, list[1], list[0], 2e21, false);
-        assertGt(needed, 1e21);
-        _expect(IndexPools.BalanceTooHigh.selector, _one(out));
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
+        _quote(heavy, list[1], list[0], 2e21, false);
+        _expect(IndexPoolsState.BalanceTooHigh.selector, _one(out));
     }
 
     /// An unreleased donation counts against the cap: it will be released into the fees but
@@ -318,7 +335,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         (uint256 heavy, uint256 normal) = _heavy();
         pools.donate(heavy, list[0], 1e20);
         assertEq(pools.unreleased(heavy, list[0]), 7e19);
-        _expect(IndexPools.BalanceTooHigh.selector, _cycle(heavy, normal, 1e21 - 5e19));
+        _expect(IndexPoolsState.BalanceTooHigh.selector, _cycle(heavy, normal, 1e21 - 5e19));
         _run(_cycle(heavy, normal, 1e21 - 7e19), bob);
     }
 
@@ -336,7 +353,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
         (uint256[] memory ins, uint256[] memory outs) = pools.swap(fits, trader, FAR);
         assertGt(outs[1], ins[0], "it paid a profit and pulled nothing");
         vm.prank(trader);
-        vm.expectRevert(IndexPools.BalanceTooHigh.selector);
+        vm.expectRevert(IndexPoolsState.BalanceTooHigh.selector);
         pools.swap(over, trader, FAR);
     }
 
@@ -400,7 +417,7 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
             catch (bytes memory reason) {
                 bytes4 error = _selector(reason);
                 if (error != IndexMath.MaxOutRatio.selector) {
-                    assertEq(error, IndexPools.OutflowLimit.selector);
+                    assertEq(error, IndexPoolsState.OutflowLimit.selector);
                 }
                 share /= 2;
             }

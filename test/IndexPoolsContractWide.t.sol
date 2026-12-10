@@ -5,6 +5,7 @@ import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice `claim` (deferred exits) and `payProtocol` are contract-wide: what they pay is the
@@ -79,9 +80,9 @@ contract IndexPoolsContractWideTest is IndexPoolsSwapsKit {
         _join(alice, poolA, 1e22);
         uint256 amount = _exitDeferring(alice, poolA, 1e22, list[1]);
         vm.startPrank(alice);
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.claim(list[1], address(0));
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.claim(list[1], address(pools));
         assertEq(pools.claim(list[1], mallory), amount);
         vm.stopPrank();

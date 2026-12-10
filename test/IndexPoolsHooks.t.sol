@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import {
     HookCall,
@@ -342,7 +343,7 @@ contract IndexPoolsHooksTest is IndexPoolsHooksBase {
         // Before-only: Blocked() before blocks, and after is never called.
         (PoolsHook onlyBefore, uint256 idB, address[] memory listB) = _sided(1);
         onlyBefore.setModes(PoolsHook.Mode.Block, PoolsHook.Mode.Record);
-        vm.expectRevert(IndexPools.HookBlocked.selector);
+        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
         pools.swap(_one(idB, listB, 1e18), address(this), FAR);
         onlyBefore.setMode(PoolsHook.Mode.Record);
         pools.swap(_one(idB, listB, 1e18), address(this), FAR);

@@ -6,9 +6,11 @@ import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
-import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
+import { IIndexPools, IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
 
 /// @notice Contract that holds pool shares and never calls `collect` (like a DEX pool).
 contract PassiveShareHolder {
@@ -19,9 +21,9 @@ contract PassiveShareHolder {
 
 /// @notice Stands in for a balancer hook whose `balance()` donates profit into a pool.
 contract MockBalancerDonor {
-    IndexPools internal immutable pools;
+    IIndexPools internal immutable pools;
 
-    constructor(IndexPools pools_) {
+    constructor(IIndexPools pools_) {
         pools = pools_;
     }
 
@@ -33,9 +35,9 @@ contract MockBalancerDonor {
 
 /// @notice Executes flash join -> donate/swap -> collect -> exit in one atomic call.
 contract FlashFeeAttacker {
-    IndexPools internal immutable pools;
+    IIndexPools internal immutable pools;
 
-    constructor(IndexPools pools_) {
+    constructor(IIndexPools pools_) {
         pools = pools_;
     }
 
@@ -729,7 +731,7 @@ contract IndexPoolsFeesTest is IndexPoolsWorld {
         uint256 aliceBefore = _balanceOf(list[0], alice);
         vm.prank(alice);
         vm.expectEmit(true, true, true, true);
-        emit IndexPools.Collected(id, alice, list[0], owed[0]);
+        emit IndexPoolsState.Collected(id, alice, list[0], owed[0]);
         uint256[] memory got = pools.collect(id, dup);
         assertEq(got[0], owed[0]);
         assertEq(got[1], 0);
@@ -747,7 +749,7 @@ contract IndexPoolsFeesTest is IndexPoolsWorld {
 
         // Unknown token reverts.
         vm.prank(alice);
-        vm.expectRevert(IndexPools.UnknownToken.selector);
+        vm.expectRevert(IndexPoolsState.UnknownToken.selector);
         pools.collect(id, _one(makeAddr("unknown")));
     }
 
@@ -771,7 +773,7 @@ contract IndexPoolsFeesTest is IndexPoolsWorld {
         // 1. Callback into collect.
         uint256 snap = vm.snapshotState();
         token.setReenter(
-            address(pools), abi.encodeCall(IndexPools.collect, (id, _one(list[0])))
+            address(pools), abi.encodeCall(IndexPoolsAux.collect, (id, _one(list[0])))
         );
         uint256 balBefore = _balanceOf(list[0], address(this));
         uint256[] memory got = pools.collect(id, _one(list[0]));
@@ -788,7 +790,7 @@ contract IndexPoolsFeesTest is IndexPoolsWorld {
         // 3. Callback into join.
         vm.revertToState(snap);
         token.setReenter(
-            address(pools), abi.encodeCall(IndexPools.join, (id, 1e18, _maxes(2), FAR))
+            address(pools), abi.encodeCall(IndexPoolsAux.join, (id, 1e18, _maxes(2), FAR))
         );
         pools.collect(id, _one(list[0]));
         _assertReenterBlocked(token);
@@ -840,7 +842,7 @@ contract IndexPoolsFeesTest is IndexPoolsWorld {
         _assertReenterBlocked(token);
 
         // Direct call to shareMoved from non-share reverts NotShare.
-        vm.expectRevert(IndexPools.NotShare.selector);
+        vm.expectRevert(IndexPoolsState.NotShare.selector);
         pools.shareMoved(address(this), 1, alice, 0, 1);
     }
 

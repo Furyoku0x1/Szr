@@ -3,6 +3,8 @@ pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
@@ -144,7 +146,7 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         _fundAll(address(this), list, 1e30);
 
         IndexToken token = IndexToken(list[0]);
-        token.setReenter(address(pools), abi.encodeCall(IndexPools.pool, (id)));
+        token.setReenter(address(pools), abi.encodeCall(IndexPoolsAux.pool, (id)));
         uint256[] memory amounts = new uint256[](2);
         amounts[0] = 1e24;
         amounts[1] = 1e24;
@@ -162,30 +164,30 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         IndexToken token = IndexToken(list[0]);
 
         // Reentering pool(id) during swap pull is refused.
-        token.setReenter(address(pools), abi.encodeCall(IndexPools.pool, (id)));
+        token.setReenter(address(pools), abi.encodeCall(IndexPoolsAux.pool, (id)));
         _swapSingle(id, list[0], list[1], 100e18, true);
         assertEq(token.reenterTarget(), address(0));
         assertFalse(token.reenterOk(), "pool() refused mid-swap");
         assertEq(bytes4(token.reenterResult()), REENTRANCY);
 
         // Reentering pool(id) during join pull is refused.
-        token.setReenter(address(pools), abi.encodeCall(IndexPools.pool, (id)));
+        token.setReenter(address(pools), abi.encodeCall(IndexPoolsAux.pool, (id)));
         pools.join(id, 1e18, _maxes(2), FAR);
         assertEq(token.reenterTarget(), address(0));
         assertFalse(token.reenterOk(), "pool() refused mid-join");
         assertEq(bytes4(token.reenterResult()), REENTRANCY);
 
         // tokens(id) and weights(id) remain unguarded.
-        token.setReenter(address(pools), abi.encodeCall(IndexPools.tokens, (id)));
+        token.setReenter(address(pools), abi.encodeCall(IndexPoolsAux.tokens, (id)));
         pools.join(id, 1e18, _maxes(2), FAR);
         assertTrue(token.reenterOk(), "tokens() stays open");
 
-        token.setReenter(address(pools), abi.encodeCall(IndexPools.weights, (id)));
+        token.setReenter(address(pools), abi.encodeCall(IndexPoolsAux.weights, (id)));
         pools.join(id, 1e18, _maxes(2), FAR);
         assertTrue(token.reenterOk(), "weights() stays open");
     }
 
-    // ---------------------------------------------------------------- 4. create refuses shares
+    // ---------------------------------------------------------------- 4. create depth-1 share rule
 
     function testCreateRefusesStartedPoolShareAsToken() public {
         uint256 id = _pool(_pair(18, 18), _equal(2), 100_000, address(0), 0);
@@ -193,8 +195,11 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address other = address(new IndexToken(18));
         address[] memory pair = _sortedPair(share, other);
 
-        vm.expectRevert(IndexPools.ShareAsToken.selector);
-        pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        // Rule 1: depth-1 share (plain inner pool) is legal; depth-2 reverts ShareAsToken.
+        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        address[] memory depth2 = _sortedPair(pools.pool(outer).share, other);
+        vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
     }
 
     function testCreateRefusesUnstartedPoolShareAsToken() public {
@@ -204,8 +209,11 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address other = address(new IndexToken(18));
         address[] memory pair = _sortedPair(share, other);
 
-        vm.expectRevert(IndexPools.ShareAsToken.selector);
-        pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        // Rule 1: unstarted depth-0 inner pool is legal; depth-2 reverts ShareAsToken.
+        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        address[] memory depth2 = _sortedPair(pools.pool(outer).share, other);
+        vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
     }
 
     function testCreateRefusesTwoPoolSharesAsTokens() public {
@@ -214,8 +222,11 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         uint256 second = _create(base, _equal(2), FEE, address(0), 0);
         address[] memory pair = _sortedPair(pools.pool(first).share, pools.pool(second).share);
 
-        vm.expectRevert(IndexPools.ShareAsToken.selector);
-        pools.create("Meta", "MTA", pair, _equal(2), FEE, address(0), 0);
+        // Rule 1: holding two plain pool shares is legal; depth-2 reverts ShareAsToken.
+        uint256 outer = pools.create("Meta", "MTA", pair, _equal(2), FEE, address(0), 0);
+        address[] memory depth2 = _sortedPair(pools.pool(outer).share, pools.pool(first).share);
+        vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
     }
 
     // ---------------------------------------------------------------- 5. quoteSwap unstarted
@@ -224,10 +235,10 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address[] memory list = _tokens(_pair(18, 18));
         uint256 spare = _create(list, _equal(2), FEE, address(0), 0);
 
-        vm.expectRevert(IndexPools.NotStarted.selector);
+        vm.expectRevert(IndexPoolsState.NotStarted.selector);
         pools.quoteSwap(spare, list[0], list[1], 1e18, true);
 
-        vm.expectRevert(IndexPools.NotStarted.selector);
+        vm.expectRevert(IndexPoolsState.NotStarted.selector);
         pools.quoteSwap(spare, list[0], list[1], 1e18, false);
 
         // Once started, both quotes succeed.

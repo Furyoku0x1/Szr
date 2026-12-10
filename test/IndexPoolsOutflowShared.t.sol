@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice The outflow limit in the singleton: per pool and per token even when pools share a
@@ -32,7 +33,7 @@ contract IndexPoolsOutflowSharedTest is IndexPoolsSwapsKit {
     }
 
     function _refused(uint256 id, address tokenIn, address tokenOut, uint256 amount) internal {
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.quoteSwap(id, tokenIn, tokenOut, amount, false);
     }
 
@@ -131,7 +132,7 @@ contract IndexPoolsOutflowSharedTest is IndexPoolsSwapsKit {
         assertGt(now_, least);
         (, uint256 out) = pools.quoteSwap(id, list[0], list[1], now_ - least, false);
         assertEq(out, now_ - least, "the least balance passes");
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.quoteSwap(id, list[0], list[1], now_ - least + 1, false);
     }
 
@@ -158,7 +159,7 @@ contract IndexPoolsOutflowSharedTest is IndexPoolsSwapsKit {
         }
         assertEq(pools.balances(id)[outIndex], floor, "exactly at the floor");
         uint256 smallest = outDecimals == 0 ? 1 : 1e6;
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.quoteSwap(id, tokenIn, tokenOut, smallest, false);
     }
 

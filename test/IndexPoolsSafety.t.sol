@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { KitLog, KitToken, IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
@@ -58,13 +60,14 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
         uint256[] memory raw = _flat(2, 1e24);
         address[] memory one = new address[](1);
         one[0] = list[0];
-        _add(pool, abi.encodeCall(IndexPools.start, (spare, raw, 1e24, FAR)), true, "start");
-        _add(pool, abi.encodeCall(IndexPools.join, (id, 1e18, _maxes(2), FAR)), true, "join");
-        bytes memory exitData = abi.encodeCall(IndexPools.exit, (id, 1e18, _zeros(2), one, FAR));
+        _add(pool, abi.encodeCall(IndexPoolsAux.start, (spare, raw, 1e24, FAR)), true, "start");
+        _add(pool, abi.encodeCall(IndexPoolsAux.join, (id, 1e18, _maxes(2), FAR)), true, "join");
+        bytes memory exitData =
+            abi.encodeCall(IndexPoolsAux.exit, (id, 1e18, _zeros(2), one, FAR));
         _add(pool, exitData, true, "exit");
         _add(pool, abi.encodeCall(IndexPools.swap, (steps, bob, FAR)), true, "swap");
-        _add(pool, abi.encodeCall(IndexPools.donate, (id, list[0], 1e18)), true, "donate");
-        _add(pool, abi.encodeCall(IndexPools.collect, (id, one)), true, "collect");
+        _add(pool, abi.encodeCall(IndexPoolsAux.donate, (id, list[0], 1e18)), true, "donate");
+        _add(pool, abi.encodeCall(IndexPoolsAux.collect, (id, one)), true, "collect");
         _add(pool, abi.encodeWithSignature("claim(address)", list[0]), true, "claim");
         _add(
             pool,
@@ -72,7 +75,7 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
             true,
             "claim2"
         );
-        _add(pool, abi.encodeCall(IndexPools.payProtocol, (list[0])), true, "payProtocol");
+        _add(pool, abi.encodeCall(IndexPoolsAux.payProtocol, (list[0])), true, "payProtocol");
         _add(pool, abi.encodeCall(IndexPools.shareMoved, (bob, 1, alice, 1, 1)), true, "moved");
         _add(address(share), abi.encodeCall(share.transfer, (bob, 1)), true, "share.transfer");
         _add(address(share), abi.encodeCall(share.transferFrom, (bob, alice, 1)), true, "from");
@@ -81,21 +84,25 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
     function _buildViewAttacks() internal {
         address pool = address(pools);
         _add(pool, abi.encodeCall(IndexPools.totalSupply, (id)), true, "totalSupply");
-        _add(pool, abi.encodeCall(IndexPools.balances, (id)), true, "balances");
-        _add(pool, abi.encodeCall(IndexPools.growthIndex, (id)), true, "growthIndex");
-        _add(pool, abi.encodeCall(IndexPools.previewJoin, (id, 1e18)), true, "previewJoin");
-        _add(pool, abi.encodeCall(IndexPools.previewExit, (id, 1e18)), true, "previewExit");
-        _add(pool, abi.encodeCall(IndexPools.unreleased, (id, list[0])), true, "unreleased");
-        _add(pool, abi.encodeCall(IndexPools.earned, (id, bob)), true, "earned");
-        _add(pool, abi.encodeCall(IndexPools.feesPerShare, (id, list[0])), true, "feesPerShare");
+        _add(pool, abi.encodeCall(IndexPoolsAux.balances, (id)), true, "balances");
+        _add(pool, abi.encodeCall(IndexPoolsAux.previewJoin, (id, 1e18)), true, "previewJoin");
+        _add(pool, abi.encodeCall(IndexPoolsAux.previewExit, (id, 1e18)), true, "previewExit");
+        _add(pool, abi.encodeCall(IndexPoolsAux.unreleased, (id, list[0])), true, "unreleased");
+        _add(pool, abi.encodeCall(IndexPoolsAux.earned, (id, bob)), true, "earned");
+        _add(
+            pool,
+            abi.encodeCall(IndexPoolsAux.feesPerShare, (id, list[0])),
+            true,
+            "feesPerShare"
+        );
         bytes memory quote =
             abi.encodeCall(IndexPools.quoteSwap, (id, list[0], list[1], 1e18, true));
         _add(pool, quote, true, "quoteSwap");
         _add(address(share), abi.encodeCall(share.totalSupply, ()), true, "share.totalSupply");
-        _add(pool, abi.encodeCall(IndexPools.pool, (id)), true, "pool");
+        _add(pool, abi.encodeCall(IndexPoolsAux.pool, (id)), true, "pool");
         // Reads that hold nothing in flight stay open, and are harmless.
-        _add(pool, abi.encodeCall(IndexPools.tokens, (id)), false, "tokens");
-        _add(pool, abi.encodeCall(IndexPools.weights, (id)), false, "weights");
+        _add(pool, abi.encodeCall(IndexPoolsAux.tokens, (id)), false, "tokens");
+        _add(pool, abi.encodeCall(IndexPoolsAux.weights, (id)), false, "weights");
         _add(pool, abi.encodeWithSignature("poolCount()"), false, "poolCount");
         _add(address(share), abi.encodeCall(share.balanceOf, (bob)), false, "share.balanceOf");
     }
@@ -222,26 +229,25 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
     }
 
     function _idCalls(uint256 pool) internal view returns (bytes[] memory calls) {
-        calls = new bytes[](16);
+        calls = new bytes[](15);
         address[] memory one = new address[](1);
         one[0] = list[0];
         IndexPools.Step[] memory steps = _one(_step(pool, list[0], list[1], 1e18, true));
-        calls[0] = abi.encodeCall(IndexPools.start, (pool, _flat(2, 1e24), 1e24, FAR));
-        calls[1] = abi.encodeCall(IndexPools.join, (pool, 1e18, _maxes(2), FAR));
-        calls[2] = abi.encodeCall(IndexPools.exit, (pool, 1e18, _zeros(2), _none(), FAR));
+        calls[0] = abi.encodeCall(IndexPoolsAux.start, (pool, _flat(2, 1e24), 1e24, FAR));
+        calls[1] = abi.encodeCall(IndexPoolsAux.join, (pool, 1e18, _maxes(2), FAR));
+        calls[2] = abi.encodeCall(IndexPoolsAux.exit, (pool, 1e18, _zeros(2), _none(), FAR));
         calls[3] = abi.encodeCall(IndexPools.swap, (steps, bob, FAR));
-        calls[4] = abi.encodeCall(IndexPools.donate, (pool, list[0], 1e18));
-        calls[5] = abi.encodeCall(IndexPools.collect, (pool, one));
-        calls[6] = abi.encodeCall(IndexPools.pool, (pool));
-        calls[7] = abi.encodeCall(IndexPools.tokens, (pool));
-        calls[8] = abi.encodeCall(IndexPools.weights, (pool));
-        calls[9] = abi.encodeCall(IndexPools.balances, (pool));
-        calls[10] = abi.encodeCall(IndexPools.unreleased, (pool, list[0]));
+        calls[4] = abi.encodeCall(IndexPoolsAux.donate, (pool, list[0], 1e18));
+        calls[5] = abi.encodeCall(IndexPoolsAux.collect, (pool, one));
+        calls[6] = abi.encodeCall(IndexPoolsAux.pool, (pool));
+        calls[7] = abi.encodeCall(IndexPoolsAux.tokens, (pool));
+        calls[8] = abi.encodeCall(IndexPoolsAux.weights, (pool));
+        calls[9] = abi.encodeCall(IndexPoolsAux.balances, (pool));
+        calls[10] = abi.encodeCall(IndexPoolsAux.unreleased, (pool, list[0]));
         calls[11] = abi.encodeCall(IndexPools.quoteSwap, (pool, list[0], list[1], 1e18, true));
-        calls[12] = abi.encodeCall(IndexPools.growthIndex, (pool));
-        calls[13] = abi.encodeCall(IndexPools.previewJoin, (pool, 1e18));
-        calls[14] = abi.encodeCall(IndexPools.previewExit, (pool, 1e18));
-        calls[15] = abi.encodeCall(IndexPools.feesPerShare, (pool, list[0]));
+        calls[12] = abi.encodeCall(IndexPoolsAux.previewJoin, (pool, 1e18));
+        calls[13] = abi.encodeCall(IndexPoolsAux.previewExit, (pool, 1e18));
+        calls[14] = abi.encodeCall(IndexPoolsAux.feesPerShare, (pool, list[0]));
     }
 
     function testUnknownIdOnEveryFunctionAndView() public {
@@ -251,12 +257,12 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
             for (uint256 i; i < calls.length; i++) {
                 (bool ok, bytes4 error) = _try(calls[i]);
                 assertFalse(ok, "reverts");
-                assertEq(error, IndexPools.UnknownPool.selector);
+                assertEq(error, IndexPoolsState.UnknownPool.selector);
             }
             (bool fine, bytes4 other) =
-                _try(abi.encodeCall(IndexPools.earned, (unknown[k], bob)));
+                _try(abi.encodeCall(IndexPoolsAux.earned, (unknown[k], bob)));
             assertFalse(fine);
-            assertEq(other, IndexPools.UnknownPool.selector);
+            assertEq(other, IndexPoolsState.UnknownPool.selector);
             assertEq(pools.totalSupply(unknown[k]), 0, "totalSupply is just zero");
         }
     }
@@ -267,12 +273,12 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
         for (uint256 i = 1; i < 6; i++) {
             (bool ok, bytes4 error) = _try(calls[i]);
             assertFalse(ok, "reverts");
-            assertEq(error, IndexPools.NotStarted.selector);
+            assertEq(error, IndexPoolsState.NotStarted.selector);
         }
-        for (uint256 i = 12; i < 15; i++) {
+        for (uint256 i = 12; i < 14; i++) {
             (bool ok, bytes4 error) = _try(calls[i]);
             assertFalse(ok, "reverts");
-            assertEq(error, IndexPools.NotStarted.selector);
+            assertEq(error, IndexPoolsState.NotStarted.selector);
         }
     }
 
@@ -283,7 +289,7 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
             abi.encodeCall(IndexPools.quoteSwap, (spare, list[0], list[1], 1e18, true));
         (bool ok, bytes4 error) = _try(call);
         assertFalse(ok);
-        assertEq(error, IndexPools.NotStarted.selector);
+        assertEq(error, IndexPoolsState.NotStarted.selector);
     }
 
     function testViewsOnAnUnstartedPoolAreEmpty() public view {
@@ -299,19 +305,19 @@ contract IndexPoolsSafetyTest is IndexPoolsSwapsKit {
 
     function testFeeOnTransferRefusedWhereNetInIsPulled() public {
         IndexToken(list[0]).setFee(100);
-        vm.expectRevert(IndexPools.TransferMismatch.selector);
+        vm.expectRevert(IndexPoolsState.TransferMismatch.selector);
         pools.swap(_one(_step(id, list[0], list[1], 100e18, true)), bob, FAR);
-        vm.expectRevert(IndexPools.TransferMismatch.selector);
+        vm.expectRevert(IndexPoolsState.TransferMismatch.selector);
         pools.swap(_one(_step(id, list[0], list[1], 100e18, false)), bob, FAR);
-        vm.expectRevert(IndexPools.TransferMismatch.selector);
+        vm.expectRevert(IndexPoolsState.TransferMismatch.selector);
         pools.join(id, 1e18, _maxes(2), FAR);
-        vm.expectRevert(IndexPools.TransferMismatch.selector);
+        vm.expectRevert(IndexPoolsState.TransferMismatch.selector);
         pools.donate(id, list[0], 1e18);
     }
 
     function testFeeOnTransferRefusedAtStart() public {
         IndexToken(list[1]).setFee(100);
-        vm.expectRevert(IndexPools.TransferMismatch.selector);
+        vm.expectRevert(IndexPoolsState.TransferMismatch.selector);
         pools.start(spare, _flat(2, 1e24), 1e24, FAR);
     }
 

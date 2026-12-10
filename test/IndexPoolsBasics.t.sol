@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
@@ -218,7 +219,7 @@ contract IndexPoolsBasicsTest is IndexPoolsWorld {
         // Unknown token reverts.
         address[] memory bad = new address[](1);
         bad[0] = makeAddr("unknown");
-        vm.expectRevert(IndexPools.UnknownToken.selector);
+        vm.expectRevert(IndexPoolsState.UnknownToken.selector);
         pools.collect(id, bad);
 
         // Unpause token 1 and collect it.
@@ -304,9 +305,9 @@ contract IndexPoolsBasicsTest is IndexPoolsWorld {
         assertEq(pools.deferred(address(this), list[1]), expected[1]);
 
         IndexToken(list[1]).setPaused(false);
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.claim(list[1], address(0));
-        vm.expectRevert(IndexPools.InvalidRecipient.selector);
+        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.claim(list[1], address(pools));
 
         uint256 bobBefore = _balanceOf(list[1], bob);
@@ -318,39 +319,37 @@ contract IndexPoolsBasicsTest is IndexPoolsWorld {
     }
 
     function _assertUnknownReverts(uint256 badId, address[] memory list) internal {
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.start(badId, _zeros(2), 1e18, FAR);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.join(badId, 1e18, _maxes(2), FAR);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.exit(badId, 1e18, _zeros(2), _none(), FAR);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.donate(badId, list[0], 1e18);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.collect(badId, list);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.swap(_singleStep(badId, list[0], list[1], 1e18, true), address(this), FAR);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.pool(badId);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.tokens(badId);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.weights(badId);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.balances(badId);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.unreleased(badId, list[0]);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.quoteSwap(badId, list[0], list[1], 1e18, true);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
-        pools.growthIndex(badId);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.previewJoin(badId, 1e18);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.previewExit(badId, 1e18);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.feesPerShare(badId, list[0]);
-        vm.expectRevert(IndexPools.UnknownPool.selector);
+        vm.expectRevert(IndexPoolsState.UnknownPool.selector);
         pools.earned(badId, address(this));
     }
 }

@@ -2,6 +2,8 @@
 pragma solidity 0.8.30;
 
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/IndexShare.sol";
 import {
     IndexPoolsHooksBase,
@@ -51,12 +53,12 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         if (kind == 0) {
             return abi.encodeCall(IndexPools.swap, (_one(id, list, 2e18), hook, FAR));
         }
-        if (kind == 1) return abi.encodeCall(IndexPools.join, (id, 1e22, _maxes(2), FAR));
+        if (kind == 1) return abi.encodeCall(IndexPoolsAux.join, (id, 1e22, _maxes(2), FAR));
         if (kind == 2) {
-            return abi.encodeCall(IndexPools.exit, (id, 1e22, _zeros(2), _none(), FAR));
+            return abi.encodeCall(IndexPoolsAux.exit, (id, 1e22, _zeros(2), _none(), FAR));
         }
-        if (kind == 3) return abi.encodeCall(IndexPools.donate, (id, list[0], 1e20));
-        return abi.encodeCall(IndexPools.collect, (id, list));
+        if (kind == 3) return abi.encodeCall(IndexPoolsAux.donate, (id, list[0], 1e20));
+        return abi.encodeCall(IndexPoolsAux.collect, (id, list));
     }
 
     function _checkEffect(
@@ -96,7 +98,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         pools.swap(_one(idMine, list, 1e18), address(this), FAR);
         assertEq(mine.acts(), 1, "the hook tried");
         assertFalse(mine.actOk(), "nested step refused");
-        assertEq(_selector(mine.actRet()), IndexPools.HookNested.selector, "HookNested");
+        assertEq(_selector(mine.actRet()), IndexPoolsState.HookNested.selector, "HookNested");
         assertEq(other.beforeCount() + other.afterCount(), 0, "the other hook never ran");
         assertEq(pools.balances(idOther)[0], otherBalance, "the other pool is untouched");
     }
@@ -111,7 +113,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         hook.setAct(data, "", true);
         pools.swap(_one(id, list, 1e18), address(this), FAR);
         assertFalse(hook.actOk(), "no recursion through a helper");
-        assertEq(_selector(hook.actRet()), IndexPools.HookNested.selector, "HookNested");
+        assertEq(_selector(hook.actRet()), IndexPoolsState.HookNested.selector, "HookNested");
         assertEq(hook.beforeCount(), 1, "the hook ran once, not twice");
         assertEq(hook.afterCount(), 1, "after once");
     }
@@ -165,7 +167,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         hook.setAct(abi.encodeCall(IndexPools.swap, (steps, address(hook), FAR)), "", false);
         pools.swap(_one(id, list, 1e18), address(this), FAR);
         assertFalse(hook.actOk(), "the list is refused");
-        assertEq(_selector(hook.actRet()), IndexPools.HookNested.selector, "HookNested");
+        assertEq(_selector(hook.actRet()), IndexPoolsState.HookNested.selector, "HookNested");
         assertEq(pools.balances(plain)[0], plainBalance, "the hookless step did not stick");
     }
 
@@ -196,7 +198,9 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
             driver.swapThen(_one(idFirst, listFirst, 1e18), _one(idSecond, listSecond, 1e18));
         assertEq(firstOk, firstShouldPass, "first swap result");
         if (!firstShouldPass) {
-            assertEq(_selector(err), IndexPools.HookBlocked.selector, "blocked, not nested");
+            assertEq(
+                _selector(err), IndexPoolsState.HookBlocked.selector, "blocked, not nested"
+            );
         }
         assertEq(second.beforeCount(), 1, "the second swap ran its before");
         assertEq(second.afterCount(), 1, "the second swap ran its after");

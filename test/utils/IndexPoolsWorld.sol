@@ -3,16 +3,137 @@ pragma solidity 0.8.30;
 
 import { Test } from "forge-std/Test.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
+import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
+import { IndexMath } from "../../src/index/IndexMath.sol";
 import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../../src/index/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
 import { IndexShare } from "../../src/index/IndexShare.sol";
 import { IndexManager, IndexToken } from "./IndexWorld.sol";
+
+/// @notice Full combined ABI exposed at the `IndexPools` address (main + `IndexPoolsAux`).
+interface IIndexPools {
+    function MIN_TOKENS() external view returns (uint256);
+    function MAX_TOKENS() external view returns (uint256);
+    function MIN_WEIGHT() external view returns (uint256);
+    function MIN_SWAP_FEE() external view returns (uint256);
+    function MAX_SWAP_FEE() external view returns (uint256);
+    function MAX_IN_RATIO() external view returns (uint256);
+    function MAX_OUT_RATIO() external view returns (uint256);
+    function MIN_TRADE() external view returns (uint256);
+    function MIN_BALANCE() external view returns (uint256);
+    function DEAD_SHARES() external view returns (uint256);
+    function PROTOCOL_CUT_BPS() external view returns (uint256);
+    function DONATION_CUT_BPS() external view returns (uint256);
+    function DONATION_RELEASE() external view returns (uint256);
+    function MAX_HOOK_GAS() external view returns (uint256);
+    function MIN_START_SHARES() external view returns (uint256);
+    function MIN_START_INDEX() external view returns (uint256);
+    function OUTFLOW_WINDOW() external view returns (uint256);
+    function OUTFLOW_FLOOR() external view returns (uint256);
+    function HOOK_CALL_GAS() external view returns (uint256);
+    function CALLS_GAS() external view returns (uint256);
+    function MAX_STEPS() external view returns (uint256);
+    function CHAIN() external view returns (uint256);
+    function DEAD() external view returns (address);
+
+    function aux() external view returns (address);
+    function liquidity() external view returns (ISzrLiquidity);
+    function protocol() external view returns (address);
+    function shareImplementation() external view returns (address);
+    function poolCount() external view returns (uint256);
+    function openHooks() external view returns (bool);
+    function approvedHookGas(address hook) external view returns (uint32);
+    function owed(address token) external view returns (uint256);
+    function deferred(address holder, address token) external view returns (uint256);
+    function idOf(address share) external view returns (uint256);
+
+    function setHookApproved(address hook, uint32 gas) external;
+    function setOpenHooks(bool open) external;
+    function create(
+        string calldata name,
+        string calldata symbol,
+        address[] calldata tokens_,
+        uint256[] calldata weights_,
+        uint256 swapFee,
+        address hook,
+        uint32 hookGas
+    ) external returns (uint256 id);
+    function start(uint256 id, uint256[] calldata amounts, uint256 shares, uint256 deadline)
+        external;
+    function join(uint256 id, uint256 shares, uint256[] calldata maxIn, uint256 deadline)
+        external;
+    function exit(
+        uint256 id,
+        uint256 shares,
+        uint256[] calldata minOut,
+        address[] calldata deferring,
+        uint256 deadline
+    ) external;
+    function claim(address token) external returns (uint256 amount);
+    function claim(address token, address recipient) external returns (uint256 amount);
+    function swap(IndexPools.Step[] calldata steps, address recipient, uint256 deadline)
+        external
+        returns (uint256[] memory amountsIn, uint256[] memory amountsOut);
+    function payProtocol(address token) external returns (uint256 paid);
+    function donate(uint256 id, address token, uint256 amount) external;
+    function collect(uint256 id, address[] calldata tokenList)
+        external
+        returns (uint256[] memory amounts);
+    function shareMoved(
+        address from,
+        uint256 fromBalance,
+        address to,
+        uint256 toBalance,
+        uint256 amount
+    ) external;
+
+    function pool(uint256 id) external view returns (IndexPoolsState.PoolInfo memory info);
+    function totalSupply(uint256 id) external view returns (uint256);
+    function tokens(uint256 id) external view returns (address[] memory list);
+    function weights(uint256 id) external view returns (uint256[] memory list);
+    function balances(uint256 id) external view returns (uint256[] memory result);
+    function unreleased(uint256 id, address token) external view returns (uint256);
+    function quoteSwap(
+        uint256 id,
+        address tokenIn,
+        address tokenOut,
+        uint256 amount,
+        bool exactIn
+    ) external view returns (uint256 amountIn, uint256 amountOut);
+    function previewJoin(uint256 id, uint256 shares)
+        external
+        view
+        returns (uint256[] memory amounts);
+    function previewExit(uint256 id, uint256 shares)
+        external
+        view
+        returns (uint256[] memory amounts);
+    function feesPerShare(uint256 id, address token) external view returns (uint256);
+    function earned(uint256 id, address holder) external view returns (uint256[] memory amounts);
+
+    function isCustodian(address who) external view returns (bool);
+    function collectorOf(address custodian)
+        external
+        view
+        returns (address collector, address pending, uint256 activeAt);
+    function proposeCollector(address custodian, address collector) external;
+    function activateCollector(address custodian) external;
+    function cancelCollector(address custodian) external;
+    function revokeCollector(address custodian) external;
+    function collectFor(uint256 id, address custodian, address[] calldata tokenList)
+        external
+        returns (uint256[] memory amounts);
+    function giveBack(uint256 id, address custodian, address[] calldata tokenList) external;
+}
 
 /// @notice Test harness deploying `IndexPools` with a mock manager, sorted tokens and started
 /// pools. Reuses `IndexToken` and `IndexManager` from `IndexWorld.sol`.
 contract IndexPoolsWorld is Test {
     IndexManager internal liquidity;
-    IndexPools internal pools;
+    IndexPoolsAux internal poolsAux;
+    IIndexPools internal pools;
     address internal protocol = makeAddr("protocol");
     uint256 internal constant FEE = 3e15;
     uint256 internal constant FAR = type(uint256).max;
@@ -20,7 +141,27 @@ contract IndexPoolsWorld is Test {
     function setUp() public virtual {
         liquidity = new IndexManager();
         liquidity.setManager(address(this));
-        pools = new IndexPools(ISzrLiquidity(address(liquidity)), protocol);
+        _deployPools(new address[](0), new address[](0));
+    }
+
+    /// Deploys a fresh singleton with the given custodians and initial collectors (zero for
+    /// none), replacing `pools` and `poolsAux`.
+    function _deployPools(address[] memory custodians, address[] memory collectors) internal {
+        // Deploy Aux from a separate address so `address(this)`'s CREATE nonce stays unchanged
+        // for tests whose sorted token pairs depend on deterministic deployment addresses.
+        vm.prank(makeAddr("auxDeployer"));
+        poolsAux = new IndexPoolsAux(ISzrLiquidity(address(liquidity)), protocol, custodians);
+        pools = IIndexPools(
+            address(
+                new IndexPools(
+                    ISzrLiquidity(address(liquidity)),
+                    protocol,
+                    poolsAux,
+                    custodians,
+                    collectors
+                )
+            )
+        );
     }
 
     /// Tokens with the given decimals, sorted by address as a pool requires.
@@ -193,5 +334,21 @@ contract IndexPoolsWorld is Test {
 
     function _balanceOf(address token, address who) internal view returns (uint256) {
         return ERC20(token).balanceOf(who);
+    }
+
+    /// Computes the pool's invariant per share (WAD), matching `IndexPools._growthIndex`.
+    function _growthIndex(uint256 id) internal view returns (uint256 value) {
+        address[] memory list = pools.tokens(id);
+        uint256[] memory bals = pools.balances(id);
+        uint256[] memory w = pools.weights(id);
+        uint256 supply = pools.totalSupply(id);
+        value = 1e18;
+        for (uint256 index; index < list.length; index++) {
+            uint256 scale = 10 ** (18 - ERC20(list[index]).decimals());
+            value = FixedPointMathLib.mulWad(
+                value, IndexMath.powDown(bals[index] * scale, w[index])
+            );
+        }
+        return FixedPointMathLib.divWad(value, supply);
     }
 }

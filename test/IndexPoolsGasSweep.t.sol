@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
 import { IndexPoolsHooksBase, PoolsHook } from "./utils/IndexPoolsHookMocks.sol";
 
 /// @notice Sweeps of the gas given to a swap, from far too little to plenty: invariants 5 and 6
@@ -136,8 +137,8 @@ contract IndexPoolsGasSweepTest is IndexPoolsHooksBase {
         ];
         bytes[3] memory acts = [
             bytes(""),
-            abi.encodeCall(IndexPools.payProtocol, (list[0])),
-            abi.encodeCall(IndexPools.donate, (id, list[0], 1e20))
+            abi.encodeCall(IndexPoolsAux.payProtocol, (list[0])),
+            abi.encodeCall(IndexPoolsAux.donate, (id, list[0], 1e20))
         ];
         for (uint256 m; m < modes.length; m++) {
             hook.setMode(modes[m]);
@@ -154,8 +155,8 @@ contract IndexPoolsGasSweepTest is IndexPoolsHooksBase {
         _setup(false);
         _swapOnce();
         hook.setAct(
-            abi.encodeCall(IndexPools.donate, (id, list[0], 1e20)),
-            abi.encodeCall(IndexPools.payProtocol, (list[0])),
+            abi.encodeCall(IndexPoolsAux.donate, (id, list[0], 1e20)),
+            abi.encodeCall(IndexPoolsAux.payProtocol, (list[0])),
             false
         );
         uint256 budget = 2 * _full(H) + 3_000_000;

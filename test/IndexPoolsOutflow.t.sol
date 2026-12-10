@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { IndexMath } from "../src/index/IndexMath.sol";
 import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice The outflow limit of `IndexPool`, ported to the singleton: every case of
@@ -25,7 +26,7 @@ contract IndexPoolsOutflowTest is IndexPoolsSwapsKit {
                 // At a steep weight a big piece can also hit the 30% limit on what it takes.
                 bytes4 error = _selector(reason);
                 if (error != IndexMath.MaxOutRatio.selector) {
-                    assertEq(error, IndexPools.OutflowLimit.selector);
+                    assertEq(error, IndexPoolsState.OutflowLimit.selector);
                 }
                 share /= 2;
             }
@@ -64,7 +65,7 @@ contract IndexPoolsOutflowTest is IndexPoolsSwapsKit {
     function _expectOutflow(uint256 id, address tokenIn, address tokenOut, uint256 amount)
         internal
     {
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.quoteSwap(id, tokenIn, tokenOut, amount, true);
     }
 
@@ -101,7 +102,7 @@ contract IndexPoolsOutflowTest is IndexPoolsSwapsKit {
         assertGe(pools.balances(id)[0], 258e22);
         vm.warp(3 days);
         _drainTo(id, list, 141e22);
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.swap(_one(_step(id, list[1], list[0], 2e22, false)), address(this), FAR);
     }
 
@@ -117,7 +118,7 @@ contract IndexPoolsOutflowTest is IndexPoolsSwapsKit {
         }
         uint256 piece = pools.balances(id)[1] / 20;
         vm.warp(2 days - 1);
-        vm.expectRevert(IndexPools.OutflowLimit.selector);
+        vm.expectRevert(IndexPoolsState.OutflowLimit.selector);
         pools.swap(_one(_step(id, list[0], list[1], piece, false)), address(this), FAR);
         vm.warp(2 days);
         _out(id, list[0], list[1], piece);
