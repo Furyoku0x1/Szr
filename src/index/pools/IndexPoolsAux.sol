@@ -56,8 +56,17 @@ contract IndexPoolsAux is IndexPoolsState {
     function setHookApproved(address hook, bool approved) external onlyDelegateCall {
         _onlyManager();
         if (hook == address(0)) revert ZeroAddress();
+        if (approved) _checkHook(hook);
         _approvedHooks[hook] = approved;
         emit HookApproved(hook, approved);
+    }
+
+    /// A hook must be code that is neither this contract, this module nor a pool share.
+    function _checkHook(address hook) internal view {
+        if (hook.code.length == 0) revert InvalidHook();
+        if (hook == address(this)) revert InvalidHook();
+        if (hook == _self) revert InvalidHook();
+        if (_idOf[hook] != 0) revert InvalidHook();
     }
 
     /// @notice Creates a pool with the caller as its creator and deploys its share clone.

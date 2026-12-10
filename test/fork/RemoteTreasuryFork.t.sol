@@ -10,7 +10,10 @@ import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
 import { AcrossAdapter } from "../../src/treasury/AcrossAdapter.sol";
 import { RemoteTreasury } from "../../src/treasury/RemoteTreasury.sol";
+import { ITreasuryPools } from "../../src/treasury/TreasuryPoolsRoutes.sol";
 import { TreasuryRoutes } from "../../src/treasury/TreasuryRoutes.sol";
+import { RemoteTreasuryMaker } from "../utils/RemoteWorld.sol";
+import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 
 interface IWethLike {
     function deposit() external payable;
@@ -64,18 +67,24 @@ contract RemoteTreasuryBaseForkTest is Test {
         if (bytes(url).length == 0) return;
         vm.createSelectFork(url);
         HookAuthority authority = new HookAuthority(POOL_MANAGER, WETH, address(this));
-        RemoteTreasury treasury = RemoteTreasury(
-            payable(deployCode(
-                    "RemoteTreasury.sol:RemoteTreasury",
-                    abi.encode(
-                        ISzrLiquidity(address(authority)),
-                        POOL_MANAGER,
-                        WETH,
-                        address(0),
-                        HOME,
-                        4663
-                    )
-                ))
+        ISzrLiquidity auth = ISzrLiquidity(address(authority));
+        RemoteTreasuryMaker maker =
+            RemoteTreasuryMaker(deployCode("RemoteWorld.sol:RemoteTreasuryMaker"));
+        address[] memory none = new address[](0);
+        address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
+        address aux =
+            deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted, none));
+        address madePools = deployCode(
+            "IndexPools.sol:IndexPools", abi.encode(auth, predicted, aux, none, none)
+        );
+        RemoteTreasury treasury = maker.make(
+            auth,
+            IPoolManager(POOL_MANAGER),
+            WETH,
+            IMetricFactory(address(0)),
+            ITreasuryPools(madePools),
+            HOME,
+            4663
         );
         AcrossAdapter adapter = new AcrossAdapter(SPOKE);
         treasury.setAdapter(address(adapter), true);

@@ -4,9 +4,12 @@ pragma solidity 0.8.30;
 import { ArbitrageWorld } from "./utils/ArbitrageWorld.sol";
 import { MarketsWorld } from "./ArbitrageMarkets.t.sol";
 import { AuthoritySetup } from "./HookAuthority.t.sol";
+import { RemoteTreasuryMaker } from "./utils/RemoteWorld.sol";
 import { Liquidity } from "../src/Liquidity.sol";
 import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
+import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
+import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 import { ConfigureArbitrageHook } from "../script/ConfigureArbitrageHook.s.sol";
 
 /// @dev The arbitrage hook's protocol share, on a chain without SZR, reaches the remote
@@ -29,18 +32,25 @@ contract RemoteTreasuryHookTest is MarketsWorld, AuthoritySetup {
     }
 
     function testTheHooksShareArrivesAtTheRemoteTreasury() public {
-        RemoteTreasury remote = RemoteTreasury(
-            payable(deployCode(
-                    "RemoteTreasury.sol:RemoteTreasury",
-                    abi.encode(
-                        ISzrLiquidity(address(authority)),
-                        manager,
-                        address(backing),
-                        address(0),
-                        address(0x4663),
-                        4663
-                    )
-                ))
+        ISzrLiquidity auth = ISzrLiquidity(address(authority));
+        RemoteTreasuryMaker remoteMaker =
+            RemoteTreasuryMaker(deployCode("RemoteWorld.sol:RemoteTreasuryMaker"));
+        address[] memory none = new address[](0);
+        address predicted =
+            vm.computeCreateAddress(address(remoteMaker), vm.getNonce(address(remoteMaker)));
+        address aux =
+            deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted, none));
+        address madePools = deployCode(
+            "IndexPools.sol:IndexPools", abi.encode(auth, predicted, aux, none, none)
+        );
+        RemoteTreasury remote = remoteMaker.make(
+            auth,
+            manager,
+            address(backing),
+            IMetricFactory(address(0)),
+            ITreasuryPools(madePools),
+            address(0x4663),
+            4663
         );
         ConfigureArbitrageHook.Config memory plan;
         plan.hook = hook;

@@ -3,10 +3,11 @@ pragma solidity 0.8.30;
 
 import { RemoteWorld } from "./utils/RemoteWorld.sol";
 import { TestAsset } from "./utils/TestAsset.sol";
-import { IndexPool } from "../src/index/IndexPool.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IBridgeAdapter } from "../src/treasury/IBridgeAdapter.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
-import { TreasuryRoutes } from "../src/treasury/TreasuryRoutes.sol";
+import { TreasuryPoolsRoutes } from "../src/treasury/TreasuryPoolsRoutes.sol";
 
 /// @dev A token anyone can take from anyone, to stand for an adapter that pulls more than it
 /// was sent.
@@ -141,28 +142,39 @@ contract RemoteTreasuryBridgeTest is RemoteWorld {
         treasury.bridge(address(adapter), address(seizable), 5e18, 0, "", FAR);
     }
 
+    function test_bridgingAnIndexShareRevertsShareInput() public {
+        (, address share) = _indexPool(address(usdg), address(coin));
+        IndexShare(share).transfer(address(treasury), 10e18);
+        vm.expectRevert(TreasuryPoolsRoutes.ShareInput.selector);
+        treasury.bridge(address(adapter), share, 1e18, 0, "", FAR);
+    }
+
     function test_bridgeChecks() public {
         coin.mint(address(treasury), 10e18);
-        vm.expectRevert(TreasuryRoutes.ZeroAmount.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.ZeroAmount.selector);
         treasury.bridge(address(adapter), address(coin), 0, 0, "", FAR);
-        vm.expectRevert(TreasuryRoutes.ZeroAddress.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
         treasury.bridge(address(adapter), address(0), 1, 0, "", FAR);
         vm.warp(1000);
-        vm.expectRevert(TreasuryRoutes.DeadlinePassed.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.DeadlinePassed.selector);
         treasury.bridge(address(adapter), address(coin), 1, 0, "", 999);
     }
 
     function test_theIndexPoolsCutArrivesHere() public {
-        IndexPool pool = _indexPool(address(usdg), address(coin));
-        usdg.approve(address(pool), type(uint256).max);
-        coin.approve(address(pool), type(uint256).max);
+        (uint256 id,) = _indexPool(address(usdg), address(coin));
+        usdg.approve(address(pools), type(uint256).max);
+        coin.approve(address(pools), type(uint256).max);
+        IndexPools.Step[] memory forward = new IndexPools.Step[](1);
+        IndexPools.Step[] memory back = new IndexPools.Step[](1);
+        forward[0] = IndexPools.Step(id, address(usdg), address(coin), 1_000e18, true, 0);
+        back[0] = IndexPools.Step(id, address(coin), address(usdg), 1_000e18, true, 0);
         for (uint256 index; index < 4; index++) {
-            pool.swap(address(usdg), address(coin), 1_000e18, true, 0, address(this), FAR);
-            pool.swap(address(coin), address(usdg), 1_000e18, true, 0, address(this), FAR);
+            pools.swap(forward, address(this), FAR);
+            pools.swap(back, address(this), FAR);
         }
-        uint256 cut = pool.owed(address(coin));
+        uint256 cut = pools.owed(address(coin));
         assertGt(cut, 0, "a cut is owed");
-        pool.payProtocol(address(coin));
+        pools.payProtocol(address(coin));
         assertEq(coin.balanceOf(address(treasury)), cut, "it arrived");
     }
 }

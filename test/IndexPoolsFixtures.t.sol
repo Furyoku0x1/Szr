@@ -94,8 +94,10 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         return _load(uint256(keccak256(abi.encode(id, INNER_POOLS_SLOT))) + k);
     }
 
-    function _count(uint256 id) internal view returns (uint256) {
-        return (_load(_poolBase(id)) >> 248) & 0x0f;
+    function _count(uint256 id) internal view returns (uint256 n) {
+        // Slot 0: hook (20 bytes), swapFee (8), flags (1, at byte 28).
+        n = (_load(_poolBase(id)) >> 224) & 0x0f;
+        assertEq(n, pools.pool(id).tokenCount, "count");
     }
 
     function _feeCount(uint256 id) internal view returns (uint256) {
@@ -787,10 +789,13 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         _transfer(b1, 3, 2, 1e22, true);
         _warp(20 hours);
         _exit(3, a1, 5e22, 0, true);
-        _exit(3, a2, 2e23, 1 << _index(a2, s1), true);
-        _claim(3, s1, 3, true);
-        _exit(2, a1, 1e23, 7, true);
-        _claim(2, s2, 4, true);
+        // Deferring an inner pool's share is refused (`ShareDeferred`); a plain token is not.
+        _exit(3, a2, 2e23, 1 << _index(a2, s1), false);
+        _exit(2, a1, 1e23, 7, false);
+        _exit(3, a2, 2e23, 1 << _index(a2, nz), true);
+        _claim(3, nz, 3, true);
+        _exit(2, a1, 1e23, 1 << _index(a1, nw), true);
+        _claim(2, nw, 4, true);
         _claim(2, s1, 0, false);
         _pay(s1);
         _pay(nx);
@@ -811,8 +816,8 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         _collect(1, b1, 3);
         _collect(5, b1, 3);
         _exit(1, b2, 1e23, 0, true);
-        _exit(4, a1, 1e23, 1, true);
-        _claim(4, tokNo[pools.tokens(a1)[0]], 4, true);
+        _exit(4, a1, 1e23, 1 << _index(a1, nw), true);
+        _claim(4, nw, 4, true);
         _pay(s2);
         _pay(s1);
         _collect(4, a2, 0xf);

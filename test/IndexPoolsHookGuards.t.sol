@@ -187,6 +187,26 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
         assertTrue(pools.isHookApproved(address(hook)), "approved");
     }
 
+    function testApprovalRefusesNoCodeSelfModuleAndShares() public {
+        (uint256 id,) = _fresh(address(_newHook()));
+        address share = pools.pool(id).share;
+        address[5] memory bad = [alice, address(pools), pools.aux(), share, address(0xC0DE)];
+        for (uint256 i; i < bad.length; i++) {
+            vm.expectRevert(IndexPoolsState.InvalidHook.selector);
+            pools.setHookApproved(bad[i], true);
+        }
+        PoolsHook hook = _newHook();
+        pools.setHookApproved(address(hook), true);
+        assertTrue(pools.isHookApproved(address(hook)), "a real hook approves");
+        // Revoking is never refused, whatever the address.
+        for (uint256 i; i < bad.length; i++) {
+            pools.setHookApproved(bad[i], false);
+            assertFalse(pools.isHookApproved(bad[i]));
+        }
+        pools.setHookApproved(address(hook), false);
+        assertFalse(pools.isHookApproved(address(hook)), "revoked");
+    }
+
     function testRemovingApprovalLeavesExistingPoolsAlone() public {
         PoolsHook hook = _newHook();
         (uint256 id, address[] memory list) = _fresh(address(hook));
@@ -232,8 +252,9 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
             PoolsHook hook = _newHook();
             hook.setMode(failingModes[i]);
             (uint256 id, address[] memory list) = _fresh(address(hook));
-            (bool ok,) = _probe(_swapData(_one(id, list, 1e18)), 3_000_000);
+            (bool ok, bytes memory ret) = _probe(_swapData(_one(id, list, 1e18)), 3_000_000);
             assertFalse(ok, "hook failure must revert swap");
+            _assertHookRevert(failingModes[i], ret);
         }
 
         // Clean returns (including non-empty return data) succeed.
@@ -246,6 +267,26 @@ contract IndexPoolsHookGuardsTest is IndexPoolsHooksBase {
             (, uint256 quoted) = pools.quoteSwap(id, list[0], list[1], 1e18, true);
             (, uint256[] memory outs) = pools.swap(_one(id, list, 1e18), address(this), FAR);
             assertEq(outs[0], quoted, "clean hook return lets swap through");
+        }
+    }
+
+    /// The swap reverts with exactly what the hook reverted with.
+    function _assertHookRevert(PoolsHook.Mode mode, bytes memory ret) internal pure {
+        bytes4 blocked = IIndexPoolsHook.Blocked.selector;
+        if (mode == PoolsHook.Mode.Revert) {
+            assertEq(ret, abi.encodeWithSignature("Error(string)", "hook"), "Error(hook)");
+        } else if (mode == PoolsHook.Mode.Other) {
+            assertEq(ret, abi.encodeWithSelector(PoolsHook.Other.selector), "Other()");
+        } else if (mode == PoolsHook.Mode.Burn) {
+            assertEq(ret.length, 0, "out of gas: no data");
+        } else if (mode == PoolsHook.Mode.BlockLong) {
+            assertEq(ret, abi.encodePacked(blocked, bytes1(0)), "5 bytes");
+        } else if (mode == PoolsHook.Mode.BlockShort) {
+            assertEq(ret, abi.encodePacked(bytes3(blocked)), "3 bytes");
+        } else {
+            // HugeRevert and HugeBlocked: 100,000 bytes starting with `Blocked`.
+            assertEq(ret.length, 100_000, "huge data bubbled whole");
+            assertEq(_selector(ret), blocked, "starts with Blocked");
         }
     }
 }

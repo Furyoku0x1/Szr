@@ -6,10 +6,12 @@ import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { RemoteWorld } from "./utils/RemoteWorld.sol";
 import { TestAsset } from "./utils/TestAsset.sol";
 import { MockMetricPool } from "./utils/metric/MockMetricPool.sol";
+import { IIndexPools } from "./utils/IndexPoolsWorld.sol";
 import { HostileMetric } from "./SzrTreasuryRoutes.t.sol";
-import { IndexPool } from "../src/index/IndexPool.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
-import { TreasuryRoutes } from "../src/treasury/TreasuryRoutes.sol";
+import { TreasuryPoolsRoutes } from "../src/treasury/TreasuryPoolsRoutes.sol";
 import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 
 contract RemoteTreasuryTest is RemoteWorld {
@@ -30,41 +32,23 @@ contract RemoteTreasuryTest is RemoteWorld {
         assertEq(treasury.homeChainId(), HOME_CHAIN);
         assertEq(address(treasury.poolManager()), address(manager));
         assertEq(treasury.weth(), address(weth));
+        assertEq(address(treasury.pools()), address(pools));
         assertEq(treasury.manager(), address(this));
-        assertEq(indexFactory.protocol(), address(treasury), "factory pays the treasury");
-        assertEq(address(indexFactory.liquidity()), address(authority), "factory manager");
-    }
-
-    function test_constructorRefusesZeroes() public {
-        bytes[5] memory args = [
-            abi.encode(address(0), manager, weth, metricFactory, home, HOME_CHAIN),
-            abi.encode(authority, address(0), weth, metricFactory, home, HOME_CHAIN),
-            abi.encode(authority, manager, address(0), metricFactory, home, HOME_CHAIN),
-            abi.encode(authority, manager, weth, metricFactory, address(0), HOME_CHAIN),
-            abi.encode(authority, manager, weth, metricFactory, home, 0)
-        ];
-        for (uint256 index; index < 5; index++) {
-            vm.expectRevert();
-            this.deployWith(args[index]);
-        }
-        // The same call with every argument good deploys.
-        this.deployWith(abi.encode(authority, manager, weth, metricFactory, home, HOME_CHAIN));
-    }
-
-    /// An external call, so that `expectRevert` has a call to watch: a cheatcode is not one.
-    function deployWith(bytes calldata args) external {
-        vm.deployCode("RemoteTreasury.sol:RemoteTreasury", args);
+        assertEq(pools.protocol(), address(treasury), "pools pays the treasury");
+        assertEq(address(pools.liquidity()), address(authority), "pools manager");
     }
 
     function test_onlyTheManagerMayCall() public {
         address adapter = _bridgeable();
         vm.startPrank(alice);
-        vm.expectRevert(TreasuryRoutes.NotManager.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
         treasury.setAdapter(adapter, false);
-        vm.expectRevert(TreasuryRoutes.NotManager.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
         treasury.convert(address(coin), 1, _empty(), 0, FAR);
-        vm.expectRevert(TreasuryRoutes.NotManager.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
         treasury.bridge(adapter, address(coin), 1, 0, "", FAR);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
+        treasury.exitIndex(1, 1, new uint256[](2), new address[](0), FAR);
         vm.stopPrank();
     }
 
@@ -73,7 +57,7 @@ contract RemoteTreasuryTest is RemoteWorld {
         vm.prank(alice);
         authority.acceptManager();
         assertEq(treasury.manager(), alice);
-        vm.expectRevert(TreasuryRoutes.NotManager.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
         treasury.setAdapter(address(this), true);
         address adapter = address(new Marker());
         vm.prank(alice);
@@ -112,14 +96,14 @@ contract RemoteTreasuryTest is RemoteWorld {
     }
 
     function test_convertThroughAnIndexPoolToAnyToken() public {
-        IndexPool pool = _indexPool(address(usdg), address(coin));
+        (, address share) = _indexPool(address(usdg), address(coin));
         coin.mint(address(treasury), 100e18);
         uint256 got = treasury.convert(
-            address(coin), 100e18, _indexRoute(address(pool), address(usdg)), 95e18, FAR
+            address(coin), 100e18, _indexRoute(share, address(usdg)), 95e18, FAR
         );
         assertGt(got, 95e18);
         assertEq(usdg.balanceOf(address(treasury)), got, "the last token is not WETH");
-        assertEq(coin.allowance(address(treasury), address(pool)), 0, "approval reset");
+        assertEq(coin.allowance(address(treasury), address(pools)), 0, "approval reset");
     }
 
     function test_convertThroughMetric() public {
@@ -142,42 +126,40 @@ contract RemoteTreasuryTest is RemoteWorld {
 
     function test_convertWithNoRouteReverts() public {
         coin.mint(address(treasury), 10);
-        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.BadRoute.selector);
         treasury.convert(address(coin), 10, _empty(), 0, FAR);
     }
 
     function test_convertChecks() public {
-        IndexPool pool = _indexPool(address(usdg), address(coin));
+        (, address share) = _indexPool(address(usdg), address(coin));
         coin.mint(address(treasury), 100e18);
-        TreasuryRoutes.Hop[] memory route = _indexRoute(address(pool), address(usdg));
-        vm.expectRevert(TreasuryRoutes.BelowMinimum.selector);
+        TreasuryPoolsRoutes.Hop[] memory route = _indexRoute(share, address(usdg));
+        vm.expectRevert(TreasuryPoolsRoutes.BelowMinimum.selector);
         treasury.convert(address(coin), 100e18, route, 100e18, FAR);
         vm.warp(1000);
-        vm.expectRevert(TreasuryRoutes.DeadlinePassed.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.DeadlinePassed.selector);
         treasury.convert(address(coin), 100e18, route, 0, 999);
-        vm.expectRevert(TreasuryRoutes.ZeroAmount.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.ZeroAmount.selector);
         treasury.convert(address(coin), 0, route, 0, FAR);
-        vm.expectRevert(TreasuryRoutes.TooManyHops.selector);
-        treasury.convert(address(coin), 1, new TreasuryRoutes.Hop[](5), 0, FAR);
-        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.TooManyHops.selector);
+        treasury.convert(address(coin), 1, new TreasuryPoolsRoutes.Hop[](5), 0, FAR);
+        vm.expectRevert(TreasuryPoolsRoutes.BadRoute.selector);
         treasury.convert(address(0), 1, route, 0, FAR);
         // A hop that returns the token it was given.
-        vm.expectRevert(TreasuryRoutes.BadRoute.selector);
-        treasury.convert(address(coin), 1, _indexRoute(address(pool), address(coin)), 0, FAR);
+        vm.expectRevert(TreasuryPoolsRoutes.BadRoute.selector);
+        treasury.convert(address(coin), 1, _indexRoute(share, address(coin)), 0, FAR);
     }
 
     function test_withNoMetricFactoryAMetricHopRevertsUnknownPool() public {
-        RemoteTreasury bare = _remote(IMetricFactory(address(0)));
+        (RemoteTreasury bare, IIndexPools barePools,) = _remote(IMetricFactory(address(0)));
         MockMetricPool pool = _metricPool(address(usdg), address(coin));
         coin.mint(address(bare), 100e18);
-        vm.expectRevert(TreasuryRoutes.UnknownPool.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.UnknownPool.selector);
         bare.convert(address(coin), 1e18, _metricRoute(address(pool), address(usdg)), 0, FAR);
-        // Index hops of its own factory still work.
-        indexFactory = bare.indexFactory();
-        IndexPool index = _indexPool(address(usdg), address(coin));
-        uint256 got = bare.convert(
-            address(coin), 1e18, _indexRoute(address(index), address(usdg)), 0, FAR
-        );
+        // Index hops on its own pools singleton still work.
+        (, address share) = _indexPoolOn(barePools, address(usdg), address(coin));
+        uint256 got =
+            bare.convert(address(coin), 1e18, _indexRoute(share, address(usdg)), 0, FAR);
         assertGt(got, 0);
     }
 
@@ -185,13 +167,53 @@ contract RemoteTreasuryTest is RemoteWorld {
         MockMetricPool pool = _metricPool(address(coin), address(usdg));
         pool.setMode(3, 1);
         coin.mint(address(treasury), 100e18);
-        vm.expectRevert(TreasuryRoutes.Overspent.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.Overspent.selector);
         treasury.convert(
             address(coin), 99e18, _metricRoute(address(pool), address(usdg)), 0, FAR
         );
-        TreasuryRoutes.Hop[] memory fake = _indexRoute(address(0xBEEF), address(usdg));
-        vm.expectRevert(TreasuryRoutes.UnknownPool.selector);
+        TreasuryPoolsRoutes.Hop[] memory fake = _indexRoute(address(0xBEEF), address(usdg));
+        vm.expectRevert(TreasuryPoolsRoutes.UnknownPool.selector);
         treasury.convert(address(coin), 1e18, fake, 0, FAR);
+    }
+
+    function test_shareInputOnV4OrMetricReverts() public {
+        (, address share) = _indexPool(address(usdg), address(coin));
+        IndexShare(share).transfer(address(treasury), 10e18);
+        IndexShare(share).approve(address(provider), type(uint256).max);
+        PoolKey memory v4 = _v4Pool(share, address(weth));
+        vm.expectRevert(TreasuryPoolsRoutes.ShareInput.selector);
+        treasury.convert(share, 1e18, _v4Route(v4, address(weth)), 0, FAR);
+        (address low, address high) = _sorted(share, address(usdg));
+        MockMetricPool metric =
+            new MockMetricPool(address(metricFactory), low, high, 1, 1, uint128(1 << 64));
+        metricFactory.register(address(metric));
+        vm.expectRevert(TreasuryPoolsRoutes.ShareInput.selector);
+        treasury.convert(share, 1e18, _metricRoute(address(metric), address(usdg)), 0, FAR);
+    }
+
+    function test_collectExitAndClaimIndexWorkHere() public {
+        (uint256 id, address share) = _indexPool(address(usdg), address(coin));
+        IndexShare(share).transfer(address(treasury), 1e23);
+        // Generate swap fees for the treasury's shares.
+        IndexPools.Step[] memory steps = new IndexPools.Step[](1);
+        steps[0] = IndexPools.Step(id, address(coin), address(usdg), 1_000e18, true, 0);
+        coin.mint(address(this), 1_000e18);
+        coin.approve(address(pools), type(uint256).max);
+        pools.swap(steps, address(this), FAR);
+        address[] memory list = new address[](1);
+        list[0] = address(coin);
+        vm.prank(alice);
+        uint256[] memory collected = treasury.collectIndex(id, list);
+        assertGt(collected[0], 0, "anyone may collect into the treasury");
+        assertEq(coin.balanceOf(address(treasury)), collected[0]);
+        // Manager exits half the shares, deferring `coin`, then anyone claims it.
+        address[] memory defer = new address[](1);
+        defer[0] = address(coin);
+        treasury.exitIndex(id, 5e22, new uint256[](2), defer, FAR);
+        assertGt(usdg.balanceOf(address(treasury)), 0, "non-deferred token arrived");
+        vm.prank(alice);
+        uint256 claimed = treasury.claimIndex(address(coin));
+        assertGt(claimed, 0, "anyone may claim deferred exit tokens");
     }
 
     function test_aVenueThatReentersReverts() public {

@@ -180,6 +180,7 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error ZeroAddress();
     error NotManager();
     error HookNotApproved();
+    error InvalidHook();
     error NotCreator();
     error AlreadyStarted();
     error NotStarted();

@@ -10,12 +10,14 @@ import { Currency } from "v4-core/types/Currency.sol";
 import { DeployHookAuthority } from "../../script/DeployHookAuthority.s.sol";
 import { DeployRemoteTreasury } from "../../script/DeployRemoteTreasury.s.sol";
 import { HookAuthority } from "../../src/HookAuthority.sol";
-import { IndexPool } from "../../src/index/IndexPool.sol";
-import { IndexPoolFactory } from "../../src/index/IndexPoolFactory.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
+import { IndexCustodianFees } from "../../src/index/periphery/IndexCustodianFees.sol";
 import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
 import { RemoteTreasury } from "../../src/treasury/RemoteTreasury.sol";
-import { TreasuryRoutes } from "../../src/treasury/TreasuryRoutes.sol";
+import { TreasuryPoolsRoutes } from "../../src/treasury/TreasuryPoolsRoutes.sol";
+import { IIndexPools } from "../utils/IndexPoolsWorld.sol";
 
 interface IWhype {
     function deposit() external payable;
@@ -42,8 +44,10 @@ contract ElysiumLaunchForkTest is Test {
     bool internal live;
     HookAuthority internal authority;
     RemoteTreasury internal treasury;
-    IndexPoolFactory internal factory;
-    IndexPool internal pool;
+    IIndexPools internal pools;
+    IndexCustodianFees internal fees;
+    uint256 internal poolId;
+    address internal share;
     address internal creator = makeAddr("creator");
     address internal trader = makeAddr("trader");
     address[] internal list; // sorted by address
@@ -62,16 +66,18 @@ contract ElysiumLaunchForkTest is Test {
         authority = authorityScript.run(CHAIN_ID, POOL_MANAGER, WHYPE, MANAGER);
         console.log("gas, HookAuthority script run", gasStart - gasleft());
         gasStart = gasleft();
-        treasury = treasuryScript.run(
+        IndexPools deployed;
+        (treasury, deployed, fees) = treasuryScript.run(
             CHAIN_ID,
             ISzrLiquidity(address(authority)),
             IPoolManager(POOL_MANAGER),
             WHYPE,
             IMetricFactory(METRIC_FACTORY),
-            HOME
+            HOME,
+            new address[](0)
         );
-        console.log("gas, RemoteTreasury script run (with the factory)", gasStart - gasleft());
-        factory = treasury.indexFactory();
+        console.log("gas, RemoteTreasury script run (with IndexPools)", gasStart - gasleft());
+        pools = IIndexPools(address(deployed));
         _createPool();
     }
 
@@ -102,15 +108,16 @@ contract ElysiumLaunchForkTest is Test {
         }
         uint256 gasStart = gasleft();
         vm.prank(creator);
-        pool = IndexPool(factory.create("Elysium", "ELY", list, weights, 3e15, address(0), 0));
+        poolId = pools.create("Elysium", "ELY", list, weights, 3e15, address(0));
+        share = pools.pool(poolId).share;
         console.log("gas, pool creation", gasStart - gasleft());
         for (uint256 i; i < 3; i++) {
             _fund(creator, list[i], opening[i]);
             vm.prank(creator);
-            IERC20(list[i]).approve(address(pool), FAR);
+            IERC20(list[i]).approve(address(pools), FAR);
         }
         vm.prank(creator);
-        pool.start(opening, 1e24, FAR);
+        pools.start(poolId, opening, 1e24, FAR);
     }
 
     function _openingAmount(address token) internal pure returns (uint256) {
@@ -139,15 +146,15 @@ contract ElysiumLaunchForkTest is Test {
         assertEq(address(treasury.poolManager()), POOL_MANAGER);
         assertEq(treasury.weth(), WHYPE);
         assertEq(address(treasury.metricFactory()), METRIC_FACTORY);
-        assertEq(factory.protocol(), address(treasury), "the cut goes to the treasury");
-        assertEq(address(factory.liquidity()), address(authority), "the authority");
-        assertFalse(factory.openHooks(), "hooks closed");
+        assertEq(pools.protocol(), address(treasury), "the cut goes to the treasury");
+        assertEq(address(pools.liquidity()), address(authority), "the authority");
         assertEq(authority.manager(), MANAGER);
         assertEq(treasury.manager(), MANAGER, "the manager is the authority's");
-        assertEq(pool.hook(), address(0), "no hook");
-        assertTrue(factory.isPool(address(pool)));
-        assertEq(pool.protocol(), address(treasury));
-        assertTrue(pool.started());
+        IndexPoolsState.PoolInfo memory info = pools.pool(poolId);
+        assertEq(info.hook, address(0), "no hook");
+        assertEq(pools.idOf(share), poolId);
+        assertTrue(info.started);
+        assertEq(address(fees.pools()), address(pools));
     }
 
     // ------------------------------------------------------------------ 2. round trip
@@ -162,18 +169,18 @@ contract ElysiumLaunchForkTest is Test {
             _fund(holder, list[i], opening[i]);
             before[i] = IERC20(list[i]).balanceOf(holder);
             vm.prank(holder);
-            IERC20(list[i]).approve(address(pool), FAR);
+            IERC20(list[i]).approve(address(pools), FAR);
         }
         vm.startPrank(holder);
-        pool.join(1e23, limit, FAR);
+        pools.join(poolId, 1e23, limit, FAR);
         uint256[] memory paid = new uint256[](3);
         for (uint256 i; i < 3; i++) {
             paid[i] = before[i] - IERC20(list[i]).balanceOf(holder);
             assertGt(paid[i], 0, "paid in");
         }
-        pool.exit(pool.balanceOf(holder), zero, new address[](0), FAR);
+        pools.exit(poolId, IERC20(share).balanceOf(holder), zero, new address[](0), FAR);
         vm.stopPrank();
-        assertEq(pool.balanceOf(holder), 0, "no shares left");
+        assertEq(IERC20(share).balanceOf(holder), 0, "no shares left");
         for (uint256 i; i < 3; i++) {
             uint256 back = IERC20(list[i]).balanceOf(holder) - (before[i] - paid[i]);
             assertLe(back, paid[i], "no more than it paid");
@@ -187,7 +194,7 @@ contract ElysiumLaunchForkTest is Test {
         for (uint256 i; i < 3; i++) {
             _fund(trader, list[i], opening[i]);
             vm.prank(trader);
-            IERC20(list[i]).approve(address(pool), FAR);
+            IERC20(list[i]).approve(address(pools), FAR);
         }
         for (uint256 i; i < 3; i++) {
             for (uint256 j; j < 3; j++) {
@@ -201,13 +208,15 @@ contract ElysiumLaunchForkTest is Test {
     function _swap(address tokenIn, address tokenOut, uint256 amount, bool exactIn) internal {
         uint256 inBefore = IERC20(tokenIn).balanceOf(trader);
         uint256 outBefore = IERC20(tokenOut).balanceOf(trader);
+        IndexPools.Step[] memory steps = new IndexPools.Step[](1);
+        steps[0] =
+            IndexPools.Step(poolId, tokenIn, tokenOut, amount, exactIn, exactIn ? 0 : FAR);
         vm.prank(trader);
-        (uint256 amountIn, uint256 amountOut) =
-            pool.swap(tokenIn, tokenOut, amount, exactIn, exactIn ? 0 : FAR, trader, FAR);
-        assertEq(inBefore - IERC20(tokenIn).balanceOf(trader), amountIn, "paid");
-        assertEq(IERC20(tokenOut).balanceOf(trader) - outBefore, amountOut, "received");
-        if (exactIn) assertEq(amountIn, amount, "exact in");
-        else assertEq(amountOut, amount, "exact out");
+        (uint256[] memory ins, uint256[] memory outs) = pools.swap(steps, trader, FAR);
+        assertEq(inBefore - IERC20(tokenIn).balanceOf(trader), ins[0], "paid");
+        assertEq(IERC20(tokenOut).balanceOf(trader) - outBefore, outs[0], "received");
+        if (exactIn) assertEq(ins[0], amount, "exact in");
+        else assertEq(outs[0], amount, "exact out");
     }
 
     // ------------------------------------------------------------------ 4. the cut
@@ -216,12 +225,12 @@ contract ElysiumLaunchForkTest is Test {
         testSwapsBetweenEveryPair();
         for (uint256 i; i < 3; i++) {
             address token = list[i];
-            uint256 cut = pool.owed(token);
+            uint256 cut = pools.owed(token);
             assertGt(cut, 0, "a cut accrued");
             uint256 held = IERC20(token).balanceOf(address(treasury));
-            assertEq(pool.payProtocol(token), cut, "paid the cut");
+            assertEq(pools.payProtocol(token), cut, "paid the cut");
             assertEq(IERC20(token).balanceOf(address(treasury)) - held, cut, "arrived");
-            assertEq(pool.owed(token), 0, "nothing left owed");
+            assertEq(pools.owed(token), 0, "nothing left owed");
         }
     }
 
@@ -233,8 +242,9 @@ contract ElysiumLaunchForkTest is Test {
         PoolKey memory key = PoolKey(
             Currency.wrap(address(0)), Currency.wrap(USDC), 3000, 60, IHooks(address(0))
         );
-        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](1);
-        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.V4, key, address(0), address(0));
+        TreasuryPoolsRoutes.Hop[] memory route = new TreasuryPoolsRoutes.Hop[](1);
+        route[0] =
+            TreasuryPoolsRoutes.Hop(TreasuryPoolsRoutes.Venue.V4, key, address(0), address(0));
         uint256 whype = IERC20(WHYPE).balanceOf(address(treasury));
         vm.prank(MANAGER);
         uint256 received = treasury.convert(USDC, amount, route, 1, FAR);
@@ -243,7 +253,7 @@ contract ElysiumLaunchForkTest is Test {
         assertEq(IERC20(WHYPE).balanceOf(address(treasury)) - whype, received, "as WHYPE");
         assertEq(IERC20(USDC).balanceOf(address(treasury)), 0, "USDC spent");
         // And back: WHYPE is unwrapped to native HYPE for the pool, and USDC arrives.
-        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.V4, key, address(0), USDC);
+        route[0] = TreasuryPoolsRoutes.Hop(TreasuryPoolsRoutes.Venue.V4, key, address(0), USDC);
         vm.prank(MANAGER);
         uint256 back = treasury.convert(WHYPE, received, route, amount * 98 / 100, FAR);
         console.log("and back to USDC (raw)", back);
@@ -258,8 +268,9 @@ contract ElysiumLaunchForkTest is Test {
         uint256 amount = 0.01e18;
         _fund(address(treasury), UETH, amount);
         PoolKey memory none;
-        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](1);
-        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.METRIC, none, METRIC_POOL, USDC);
+        TreasuryPoolsRoutes.Hop[] memory route = new TreasuryPoolsRoutes.Hop[](1);
+        route[0] =
+            TreasuryPoolsRoutes.Hop(TreasuryPoolsRoutes.Venue.METRIC, none, METRIC_POOL, USDC);
         vm.prank(MANAGER);
         uint256 received = treasury.convert(UETH, amount, route, 1, FAR);
         console.log("0.01 UETH converted to USDC (raw)", received);
@@ -271,15 +282,16 @@ contract ElysiumLaunchForkTest is Test {
     // ------------------------------------------------------------------ 7. only the manager
 
     function testOnlyTheManager() public onlyFork {
-        TreasuryRoutes.Hop[] memory route = new TreasuryRoutes.Hop[](1);
+        TreasuryPoolsRoutes.Hop[] memory route = new TreasuryPoolsRoutes.Hop[](1);
         PoolKey memory none;
-        route[0] = TreasuryRoutes.Hop(TreasuryRoutes.Venue.METRIC, none, METRIC_POOL, USDC);
+        route[0] =
+            TreasuryPoolsRoutes.Hop(TreasuryPoolsRoutes.Venue.METRIC, none, METRIC_POOL, USDC);
         address stranger = makeAddr("stranger");
         vm.startPrank(stranger);
-        vm.expectRevert(TreasuryRoutes.NotManager.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotManager.selector);
         treasury.convert(UETH, 1, route, 0, FAR);
-        vm.expectRevert(IndexPoolFactory.NotManager.selector);
-        factory.setHookApproved(address(0xBEEF), 1_000_000);
+        vm.expectRevert(IndexPoolsState.NotManager.selector);
+        pools.setHookApproved(address(0xBEEF), true);
         vm.stopPrank();
         address[] memory tokens = list;
         uint256[] memory weights = new uint256[](3);
@@ -287,7 +299,7 @@ contract ElysiumLaunchForkTest is Test {
             weights[i] = list[i] == UETH ? 0.2e18 : 0.4e18;
         }
         vm.prank(creator);
-        vm.expectRevert(IndexPoolFactory.HookNotApproved.selector);
-        factory.create("Hooked", "HK", tokens, weights, 3e15, address(0xBEEF), 1_000_000);
+        vm.expectRevert(IndexPoolsState.HookNotApproved.selector);
+        pools.create("Hooked", "HK", tokens, weights, 3e15, address(0xBEEF));
     }
 }

@@ -13,6 +13,35 @@ import {
     PoolsRelay
 } from "./utils/IndexPoolsHookMocks.sol";
 
+/// @notice A hook whose `beforeSwap` makes two swaps through the singleton itself, recording
+/// how each ended.
+contract TwoSwapHook is IIndexPoolsHook {
+    address public immutable pools;
+    bytes public first;
+    bytes public second;
+    bool public firstOk;
+    bool public secondOk;
+    bytes public secondRet;
+
+    constructor(address pools_) {
+        pools = pools_;
+    }
+
+    function arm(bytes calldata first_, bytes calldata second_) external {
+        first = first_;
+        second = second_;
+    }
+
+    function beforeSwap(uint256, address, address, address) external {
+        if (msg.sender != pools) return;
+        if (first.length == 0) return;
+        (firstOk,) = pools.call(first);
+        (secondOk, secondRet) = pools.call(second);
+    }
+
+    function afterSwap(uint256, address, address, address, uint256, uint256) external { }
+}
+
 /// @notice What a hook may do from inside its own call (the lock is released), and the one
 /// thing it may not: start a step on a pool with another hook (`HookNested`).
 contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
@@ -98,6 +127,27 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
         assertEq(mine.acts(), 1, "the hook tried");
         assertFalse(mine.actOk(), "nested step refused");
         assertEq(_selector(mine.actRet()), IndexPoolsState.HookNested.selector, "HookNested");
+        assertEq(other.beforeCount() + other.afterCount(), 0, "the other hook never ran");
+        assertEq(pools.balances(idOther)[0], otherBalance, "the other pool is untouched");
+    }
+
+    /// The hook's own nested swap on its pool passes, and does not clear the in-hook marker:
+    /// a swap on a pool with a different hook right after it is still refused.
+    function testOwnNestedSwapThenOtherHooksPoolReverts() public {
+        TwoSwapHook mine = new TwoSwapHook(address(pools));
+        PoolsHook other = _newHook();
+        (uint256 idMine, address[] memory list) = _fresh(address(mine));
+        (uint256 idOther, address[] memory otherList) = _fresh(address(other));
+        _fundAll(address(mine), otherList, 1e30);
+        mine.arm(
+            abi.encodeCall(IndexPools.swap, (_one(idMine, list, 1e18), address(mine), FAR)),
+            abi.encodeCall(IndexPools.swap, (_one(idOther, otherList, 1e18), address(mine), FAR))
+        );
+        uint256 otherBalance = pools.balances(idOther)[0];
+        pools.swap(_one(idMine, list, 1e18), address(this), FAR);
+        assertTrue(mine.firstOk(), "own nested swap allowed");
+        assertFalse(mine.secondOk(), "other hook's pool refused");
+        assertEq(_selector(mine.secondRet()), IndexPoolsState.HookNested.selector, "HookNested");
         assertEq(other.beforeCount() + other.afterCount(), 0, "the other hook never ran");
         assertEq(pools.balances(idOther)[0], otherBalance, "the other pool is untouched");
     }

@@ -6,15 +6,18 @@ import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { IMetricFactory } from "../interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
 import { IBridgeAdapter } from "./IBridgeAdapter.sol";
-import { ITreasuryWeth, TreasuryRoutes } from "./TreasuryRoutes.sol";
+import { ITreasuryPools, ITreasuryWeth, TreasuryPoolsRoutes } from "./TreasuryPoolsRoutes.sol";
 
-/// @notice The protocol's income address on a chain without SZR (docs/specs/remote-treasury.md).
-/// It collects the index pools' cut and the arbitrage hook's share, and the manager swaps them
-/// into a token a bridge carries and sends them to the SZR treasury on Robinhood Chain.
+/// @notice The protocol's income address on a chain without SZR (docs/specs/remote-treasury.md,
+/// ported to the shared `IndexPools` per docs/specs/index-pools-integrators.md). It collects the
+/// shared index pools' cut and the arbitrage hook's share, and the manager swaps them into a
+/// token a bridge carries and sends them to the SZR treasury on Robinhood Chain.
 /// @dev Tokens leave only into a venue during a hop, or to a registered adapter in `bridge`,
 /// and `bridge` always names `homeTreasury` and `homeChainId`: no caller picks a recipient.
-/// An adapter is trusted, as a hook is: registering one takes effect at once.
-contract RemoteTreasury is TreasuryRoutes {
+/// Pool shares never leave through `bridge` (`ShareInput`): they must be exited (`exitIndex`) or
+/// sold on `IndexPools` so uncollected fees are never carried away. An adapter is trusted, as a
+/// hook is: registering one takes effect at once.
+contract RemoteTreasury is TreasuryPoolsRoutes {
     ISzrLiquidity public immutable authority;
     address public immutable homeTreasury;
     uint256 public immutable homeChainId;
@@ -39,9 +42,11 @@ contract RemoteTreasury is TreasuryRoutes {
         IPoolManager poolManager_,
         address weth_,
         IMetricFactory metricFactory_,
+        ITreasuryPools pools_,
         address homeTreasury_,
         uint256 homeChainId_
-    ) TreasuryRoutes(poolManager_, weth_, metricFactory_, authority_) {
+    ) TreasuryPoolsRoutes(poolManager_, weth_, metricFactory_, authority_, pools_) {
+        if (address(authority_) == address(0)) revert ZeroAddress();
         if (weth_ == address(0)) revert ZeroAddress();
         if (homeTreasury_ == address(0)) revert ZeroAddress();
         if (homeChainId_ == 0) revert ZeroChain();
@@ -96,6 +101,7 @@ contract RemoteTreasury is TreasuryRoutes {
         if (!isAdapter[adapter]) revert NotAdapter();
         if (amount == 0) revert ZeroAmount();
         if (token == address(0)) revert ZeroAddress();
+        if (pools.idOf(token) != 0) revert ShareInput();
         uint256 before = SafeTransferLib.balanceOf(token, address(this));
         uint256 held = SafeTransferLib.balanceOf(token, adapter);
         if (nativeFee != 0) ITreasuryWeth(weth).withdraw(nativeFee);

@@ -11,27 +11,50 @@ import { PoolKey } from "v4-core/types/PoolKey.sol";
 import { TestAsset } from "./TestAsset.sol";
 import { WrappingAsset } from "./ArbitrageNative.sol";
 import { MockMetricFactory, MockMetricPool } from "./metric/MockMetricPool.sol";
+import { IIndexPools } from "./IndexPoolsWorld.sol";
 import { HookAuthority } from "../../src/HookAuthority.sol";
-import { IndexPool } from "../../src/index/IndexPool.sol";
-import { IndexPoolFactory } from "../../src/index/IndexPoolFactory.sol";
+import { IndexCustodianFees } from "../../src/index/periphery/IndexCustodianFees.sol";
 import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
 import { RemoteTreasury } from "../../src/treasury/RemoteTreasury.sol";
-import { TreasuryRoutes } from "../../src/treasury/TreasuryRoutes.sol";
+import {
+    ITreasuryPools,
+    TreasuryPoolsRoutes
+} from "../../src/treasury/TreasuryPoolsRoutes.sol";
+
+/// @dev Deploys remote treasuries with `new`, so constructor reverts bubble up unchanged while
+/// keeping creation bytecode out of test contracts.
+contract RemoteTreasuryMaker {
+    function make(
+        ISzrLiquidity authority,
+        IPoolManager poolManager,
+        address weth,
+        IMetricFactory metricFactory,
+        ITreasuryPools pools,
+        address homeTreasury,
+        uint256 homeChainId
+    ) external returns (RemoteTreasury) {
+        return new RemoteTreasury(
+            authority, poolManager, weth, metricFactory, pools, homeTreasury, homeChainId
+        );
+    }
+}
 
 /// @dev A chain without SZR: a real pool manager, a WETH that wraps, a `HookAuthority` whose
-/// manager is this contract, and a remote treasury over them. The treasury is built from its
-/// artifact because it carries the whole index pool factory in its creation code.
+/// manager is this contract, a shared `IndexPools` singleton, and a remote treasury over them.
 abstract contract RemoteWorld is Test {
     uint256 internal constant FAR = type(uint256).max;
     uint256 internal constant HOME_CHAIN = 4663;
+    uint256 internal constant FEE = 3e15;
 
     IPoolManager internal manager;
     WrappingAsset internal weth;
     HookAuthority internal authority;
     MockMetricFactory internal metricFactory;
+    RemoteTreasuryMaker internal maker;
+    IndexCustodianFees internal custodianFees;
+    IIndexPools internal pools;
     RemoteTreasury internal treasury;
-    IndexPoolFactory internal indexFactory;
     PoolModifyLiquidityTest internal provider;
     TestAsset internal coin;
     TestAsset internal usdg;
@@ -48,8 +71,8 @@ abstract contract RemoteWorld is Test {
         vm.deal(address(this), 1_000_000e18);
         authority = new HookAuthority(address(manager), address(weth), address(this));
         metricFactory = new MockMetricFactory();
-        treasury = _remote(IMetricFactory(address(metricFactory)));
-        indexFactory = treasury.indexFactory();
+        maker = RemoteTreasuryMaker(deployCode("RemoteWorld.sol:RemoteTreasuryMaker"));
+        (treasury, pools, custodianFees) = _remote(IMetricFactory(address(metricFactory)));
         provider = new PoolModifyLiquidityTest(manager);
         coin = new TestAsset();
         usdg = new TestAsset();
@@ -58,20 +81,38 @@ abstract contract RemoteWorld is Test {
         _approveAll(usdg);
     }
 
-    function _remote(IMetricFactory factory) internal returns (RemoteTreasury) {
-        return RemoteTreasury(
-            payable(deployCode(
-                    "RemoteTreasury.sol:RemoteTreasury",
-                    abi.encode(
-                        ISzrLiquidity(address(authority)),
-                        manager,
-                        address(weth),
-                        factory,
-                        home,
-                        HOME_CHAIN
-                    )
-                ))
+    function _remote(IMetricFactory factory)
+        internal
+        returns (RemoteTreasury made, IIndexPools madePools, IndexCustodianFees madeFees)
+    {
+        address[] memory custodians = new address[](1);
+        custodians[0] = address(manager);
+        address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
+        address aux = deployCode(
+            "IndexPoolsAux.sol:IndexPoolsAux",
+            abi.encode(ISzrLiquidity(address(authority)), predicted, custodians)
         );
+        madeFees = new IndexCustodianFees();
+        address[] memory collectors = new address[](1);
+        collectors[0] = address(madeFees);
+        address deployed = deployCode(
+            "IndexPools.sol:IndexPools",
+            abi.encode(
+                ISzrLiquidity(address(authority)), predicted, aux, custodians, collectors
+            )
+        );
+        madeFees.setPools(deployed);
+        madePools = IIndexPools(deployed);
+        made = maker.make(
+            ISzrLiquidity(address(authority)),
+            manager,
+            address(weth),
+            factory,
+            ITreasuryPools(deployed),
+            home,
+            HOME_CHAIN
+        );
+        assertEq(address(made), predicted, "predicted remote treasury");
     }
 
     function _approveAll(TestAsset asset) internal {
@@ -106,8 +147,11 @@ abstract contract RemoteWorld is Test {
         TestAsset(high).mint(address(pool), 1_000_000e18);
     }
 
-    /// A started index pool of two equal-weight tokens, made by the treasury's factory.
-    function _indexPool(address one, address two) internal returns (IndexPool pool) {
+    /// A started index pool of two equal-weight tokens on `on`.
+    function _indexPoolOn(IIndexPools on, address one, address two)
+        internal
+        returns (uint256 id, address share)
+    {
         (address low, address high) = _sorted(one, two);
         address[] memory list = new address[](2);
         list[0] = low;
@@ -115,53 +159,59 @@ abstract contract RemoteWorld is Test {
         uint256[] memory weights = new uint256[](2);
         weights[0] = 0.5e18;
         weights[1] = 0.5e18;
-        pool = IndexPool(indexFactory.create("T", "T", list, weights, 3e15, address(0), 0));
+        id = on.create("T", "T", list, weights, FEE, address(0));
         uint256[] memory amounts = new uint256[](2);
         amounts[0] = 100_000e18;
         amounts[1] = 100_000e18;
         for (uint256 index; index < 2; index++) {
             TestAsset(list[index]).mint(address(this), 100_000e18);
-            TestAsset(list[index]).approve(address(pool), type(uint256).max);
+            TestAsset(list[index]).approve(address(on), type(uint256).max);
         }
-        pool.start(amounts, 1e24, FAR);
+        on.start(id, amounts, 1e24, FAR);
+        share = on.pool(id).share;
     }
 
-    function _hop(TreasuryRoutes.Venue venue, PoolKey memory key, address pool, address out)
-        internal
-        pure
-        returns (TreasuryRoutes.Hop[] memory route)
-    {
-        route = new TreasuryRoutes.Hop[](1);
-        route[0] = TreasuryRoutes.Hop(venue, key, pool, out);
+    function _indexPool(address one, address two) internal returns (uint256 id, address share) {
+        return _indexPoolOn(pools, one, two);
+    }
+
+    function _hop(
+        TreasuryPoolsRoutes.Venue venue,
+        PoolKey memory key,
+        address pool,
+        address out
+    ) internal pure returns (TreasuryPoolsRoutes.Hop[] memory route) {
+        route = new TreasuryPoolsRoutes.Hop[](1);
+        route[0] = TreasuryPoolsRoutes.Hop(venue, key, pool, out);
     }
 
     function _v4Route(PoolKey memory key, address out)
         internal
         pure
-        returns (TreasuryRoutes.Hop[] memory)
+        returns (TreasuryPoolsRoutes.Hop[] memory)
     {
-        return _hop(TreasuryRoutes.Venue.V4, key, address(0), out);
+        return _hop(TreasuryPoolsRoutes.Venue.V4, key, address(0), out);
     }
 
-    function _indexRoute(address pool, address out)
+    function _indexRoute(address share, address out)
         internal
         pure
-        returns (TreasuryRoutes.Hop[] memory)
+        returns (TreasuryPoolsRoutes.Hop[] memory)
     {
         PoolKey memory none;
-        return _hop(TreasuryRoutes.Venue.INDEX, none, pool, out);
+        return _hop(TreasuryPoolsRoutes.Venue.INDEX, none, share, out);
     }
 
     function _metricRoute(address pool, address out)
         internal
         pure
-        returns (TreasuryRoutes.Hop[] memory)
+        returns (TreasuryPoolsRoutes.Hop[] memory)
     {
         PoolKey memory none;
-        return _hop(TreasuryRoutes.Venue.METRIC, none, pool, out);
+        return _hop(TreasuryPoolsRoutes.Venue.METRIC, none, pool, out);
     }
 
-    function _empty() internal pure returns (TreasuryRoutes.Hop[] memory) {
-        return new TreasuryRoutes.Hop[](0);
+    function _empty() internal pure returns (TreasuryPoolsRoutes.Hop[] memory) {
+        return new TreasuryPoolsRoutes.Hop[](0);
     }
 }

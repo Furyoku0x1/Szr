@@ -7,9 +7,7 @@ import { Currency } from "v4-core/types/Currency.sol";
 import { RemoteWorld } from "./utils/RemoteWorld.sol";
 import { TestAsset } from "./utils/TestAsset.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
-import { TreasuryRoutes } from "../src/treasury/TreasuryRoutes.sol";
-import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
-import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
+import { TreasuryPoolsRoutes } from "../src/treasury/TreasuryPoolsRoutes.sol";
 
 /// @dev Mints a pool-manager claim for `to`, as the arbitrage hook does when a `take` to its
 /// protocol recipient fails: the amount is paid in, then minted instead of taken.
@@ -86,17 +84,17 @@ contract RemoteTreasuryRedeemTest is RemoteWorld {
     }
 
     function test_aZeroClaimRevertsAndOnlyTheOwnClaimIsBurnt() public {
-        vm.expectRevert(TreasuryRoutes.ZeroAmount.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.ZeroAmount.selector);
         treasury.redeem(address(coin));
         // A claim of someone else's is not touched.
         minter.mint(alice, address(coin), 5e18);
-        vm.expectRevert(TreasuryRoutes.ZeroAmount.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.ZeroAmount.selector);
         treasury.redeem(address(coin));
         assertEq(manager.balanceOf(alice, uint256(uint160(address(coin)))), 5e18);
     }
 
     function test_aStrangerCannotOpenTheCallback() public {
-        vm.expectRevert(TreasuryRoutes.NotPool.selector);
+        vm.expectRevert(TreasuryPoolsRoutes.NotPool.selector);
         treasury.unlockCallback(abi.encode(bytes32(0), address(coin)));
     }
 }
