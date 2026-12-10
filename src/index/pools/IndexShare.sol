@@ -32,18 +32,14 @@ contract IndexShare is ERC20 {
     string internal tokenSymbol;
 
     error NotPools();
-    error AlreadyInitialized();
     error InvalidRecipient();
 
     constructor() {
         pools = msg.sender;
-        // Lock the implementation so it can never be initialized.
-        poolId = type(uint256).max;
     }
 
     function initialize(string calldata name_, string calldata symbol_) external {
         if (msg.sender != pools) revert NotPools();
-        if (poolId != 0) revert AlreadyInitialized();
         poolId = IIndexPoolsShare(pools).idOf(address(this));
         tokenName = name_;
         tokenSymbol = symbol_;
@@ -92,14 +88,8 @@ contract IndexShare is ERC20 {
     /// Exactly one side must be `pools`; a pull spends the payer's allowance to `pools`.
     function poolsMove(address from, address to, uint256 amount) external {
         if (msg.sender != pools) revert NotPools();
-        if (from == address(0)) revert InvalidRecipient();
-        if (to == address(0)) revert InvalidRecipient();
         if (from == to) revert InvalidRecipient();
-        if (to == pools) {
-            _spendAllowance(from, pools, amount);
-        } else {
-            if (from != pools) revert InvalidRecipient();
-        }
+        if (to == pools) _spendAllowance(from, pools, amount);
         _setInPoolsMove(true);
         _transfer(from, to, amount);
         _setInPoolsMove(false);

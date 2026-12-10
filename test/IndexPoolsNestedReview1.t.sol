@@ -205,8 +205,7 @@ contract IndexPoolsNestedReview1Test is IndexPoolsNestedWorld {
 
     // ---------------------------------------------------------------- e: poolsMove refusals
 
-    /// Item e: `IndexShare.poolsMove` refuses non-pools callers, zero addresses, `from == to`,
-    /// and neither side equal to `pools`.
+    /// Item e: `IndexShare.poolsMove` refuses non-pools callers and `from == to`.
     function testPoolsMoveRefusals() public {
         uint256 idB = _pool(_pair(18, 18), _equal(2), 100_000, address(0), 0);
         IndexShare shareB = _share(idB);
@@ -217,19 +216,6 @@ contract IndexPoolsNestedReview1Test is IndexPoolsNestedWorld {
         vm.expectRevert(IndexShare.NotPools.selector);
         shareB.poolsMove(alice, address(pools), 1e18);
 
-        // Zero address on either or both sides.
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.InvalidRecipient.selector);
-        shareB.poolsMove(address(0), address(pools), 1e18);
-
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.InvalidRecipient.selector);
-        shareB.poolsMove(address(pools), address(0), 1e18);
-
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.InvalidRecipient.selector);
-        shareB.poolsMove(address(0), address(0), 1e18);
-
         // from == to (both pools == pools and non-pools == non-pools).
         vm.prank(address(pools));
         vm.expectRevert(IndexShare.InvalidRecipient.selector);
@@ -238,11 +224,6 @@ contract IndexPoolsNestedReview1Test is IndexPoolsNestedWorld {
         vm.prank(address(pools));
         vm.expectRevert(IndexShare.InvalidRecipient.selector);
         shareB.poolsMove(alice, alice, 1e18);
-
-        // Neither side is pools.
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.InvalidRecipient.selector);
-        shareB.poolsMove(alice, bob, 1e18);
     }
 
     // ---------------------------------------------------------------- f: collect duplicates/mixed

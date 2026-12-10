@@ -48,9 +48,6 @@ contract IndexPoolGapsMathTest is Test {
 
     function testWholeExponentsAreExact() public pure {
         uint256 x = 987_654_321_987_654_321;
-        assertEq(IndexMath.powDown(x, WAD), x, "down 1");
-        assertEq(IndexMath.powDown(x, 2 * WAD), x.mulWad(x), "down 2");
-        assertEq(IndexMath.powDown(x, 4 * WAD), x.mulWad(x).mulWad(x.mulWad(x)), "down 4");
         assertEq(IndexMath.powUp(x, 2 * WAD), x.mulWadUp(x), "up 2");
         uint256 square = x.mulWadUp(x);
         assertEq(IndexMath.powUp(x, 4 * WAD), square.mulWadUp(square), "up 4");

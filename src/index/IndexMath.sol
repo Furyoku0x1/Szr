@@ -35,12 +35,6 @@ library IndexMath {
 
     /// `x ^ y` rounded down.
     function powDown(uint256 x, uint256 y) internal pure returns (uint256) {
-        if (y == WAD) return x;
-        if (y == 2 * WAD) return x.mulWad(x);
-        if (y == 4 * WAD) {
-            uint256 square = x.mulWad(x);
-            return square.mulWad(square);
-        }
         uint256 raw = uint256(FixedPointMathLib.powWad(int256(x), int256(y)));
         uint256 error = raw.mulWadUp(POW_MAX_RELATIVE_ERROR) + 1;
         if (raw < error) return 0;
@@ -99,11 +93,6 @@ library IndexMath {
             low := mul(a, b)
             high := sub(sub(full, low), lt(full, low))
         }
-    }
-
-    /// A token amount in 18 decimals. `scale` is `10 ^ (18 - decimals)`, so this is exact.
-    function toWad(uint256 amount, uint256 scale) internal pure returns (uint256) {
-        return amount * scale;
     }
 
     /// Back to token decimals for what the pool pays: rounded down.

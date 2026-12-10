@@ -100,7 +100,6 @@ contract RemoteTreasury is TreasuryPoolsRoutes {
         _gate(deadline);
         if (!isAdapter[adapter]) revert NotAdapter();
         if (amount == 0) revert ZeroAmount();
-        if (token == address(0)) revert ZeroAddress();
         if (pools.idOf(token) != 0) revert ShareInput();
         uint256 before = SafeTransferLib.balanceOf(token, address(this));
         uint256 held = SafeTransferLib.balanceOf(token, adapter);

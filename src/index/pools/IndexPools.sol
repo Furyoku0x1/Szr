@@ -71,7 +71,6 @@ contract IndexPools is IndexPoolsState {
         address[] memory custodians_,
         address[] memory collectors_
     ) IndexPoolsState(liquidity_, protocol_, custodians_) {
-        if (address(aux_) == address(0)) revert ZeroAddress();
         if (address(aux_).code.length == 0) revert WrongModule();
         (bool ok, bytes memory data) =
             address(aux_).delegatecall(abi.encodeCall(IndexPoolsAux._auxConfig, ()));
@@ -149,7 +148,6 @@ contract IndexPools is IndexPoolsState {
         uint256 id = _idOf[msg.sender];
         if (id == 0) revert NotShare();
         if (from == address(this)) revert InvalidRecipient();
-        if (to == address(this)) revert InvalidRecipient();
         if (amount == 0) return;
         // Let the share token revert with InsufficientBalance if the sender lacks shares.
         if (amount > fromBalance) return;

@@ -41,7 +41,7 @@ contract SzrPoolsTreasury is TreasuryPoolsRoutes {
     )
         TreasuryPoolsRoutes(
             poolManager_,
-            _backing(core_),
+            core_.backingAsset(),
             metricFactory_,
             ISzrLiquidity(core_.liquidity()),
             pools_
@@ -52,11 +52,6 @@ contract SzrPoolsTreasury is TreasuryPoolsRoutes {
         }
         core = core_;
         szr = address(core_.token());
-    }
-
-    function _backing(SzrCore core_) private view returns (address) {
-        if (address(core_) == address(0)) revert ZeroAddress();
-        return core_.backingAsset();
     }
 
     /// @notice Liquidity's manager, read live so a new manager takes over with no change here.

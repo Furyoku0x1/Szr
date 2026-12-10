@@ -171,7 +171,6 @@ contract IndexMathTest is Test {
     }
 
     function testScalingRoundsAsAsked() public pure {
-        assertEq(IndexMath.toWad(3, 1e12), 3e12);
         assertEq(IndexMath.fromWadDown(3e12 + 1, 1e12), 3);
         assertEq(IndexMath.fromWadUp(3e12 + 1, 1e12), 4);
         assertEq(IndexMath.fromWadUp(3e12, 1e12), 3);

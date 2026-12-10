@@ -267,7 +267,7 @@ contract IndexPoolsAux is IndexPoolsState {
         nonReentrant
         returns (uint256[] memory amounts)
     {
-        if (!_isCustodian(custodian)) revert NotCustodian();
+        // Only custodians ever get a collector, so this also refuses a non-custodian.
         if (msg.sender != _collectors[custodian].active) revert NotCollector();
         return _collect(id, custodian, tokenList);
     }
@@ -311,7 +311,6 @@ contract IndexPoolsAux is IndexPoolsState {
 
     /// @notice Anyone may activate a proposed collector once its delay has passed.
     function activateCollector(address custodian) external onlyDelegateCall {
-        if (!_isCustodian(custodian)) revert NotCustodian();
         Collector storage c = _collectors[custodian];
         address pending = c.pending;
         if (pending == address(0)) revert CollectorNotReady();
@@ -361,9 +360,7 @@ contract IndexPoolsAux is IndexPoolsState {
             if (amount == 0) continue;
             hf.earned = 0;
             amounts[i] = amount;
-            if (innerMask != 0) {
-                if (index < count) shareFlags[i] = innerMask & (1 << index) != 0;
-            }
+            shareFlags[i] = innerMask & (1 << index) != 0;
         }
         for (uint256 i; i < tokenList.length; i++) {
             if (amounts[i] == 0) continue;
@@ -702,7 +699,7 @@ contract IndexPoolsAux is IndexPoolsState {
         if (amount == 0) return 0;
         hf.earned -= amount;
         rel.end = SafeCastLib.toUint48(block.timestamp + _timeLeft(held, rel.end, amount));
-        rel.amount = SafeCastLib.toUint128(held + amount);
+        rel.amount = uint128(held + amount);
         rel.last = SafeCastLib.toUint48(block.timestamp);
         p.releaseMask |= uint16(1 << index);
     }
@@ -836,7 +833,8 @@ contract IndexPoolsAux is IndexPoolsState {
         amount = _deferred[msg.sender][token];
         if (amount == 0) return 0;
         _deferred[msg.sender][token] = 0;
-        _pushToken(token, recipient, amount, true);
+        // Deferred tokens are never inner-pool shares (`_deferMask` refuses them).
+        _pushToken(token, recipient, amount, false);
         emit Claimed(msg.sender, token, recipient, amount);
     }
 

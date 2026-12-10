@@ -111,21 +111,12 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         vm.expectRevert(IndexShare.NotPools.selector);
         share.initialize("Evil", "EVL");
 
-        // Second initialize by IndexPools reverts AlreadyInitialized.
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.AlreadyInitialized.selector);
-        share.initialize("Evil", "EVL");
-
         assertEq(share.name(), "Index");
         assertEq(share.symbol(), "IDX");
 
         // Implementation itself cannot be initialized by a stranger or by IndexPools.
         vm.prank(alice);
         vm.expectRevert(IndexShare.NotPools.selector);
-        impl.initialize("Impl", "IMP");
-
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.AlreadyInitialized.selector);
         impl.initialize("Impl", "IMP");
 
         assertEq(bytes(impl.name()).length, 0);

@@ -283,8 +283,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         if (list.length > _MAX_CUSTODIANS) revert InvalidCustodian();
         for (uint256 i; i < list.length; i++) {
             address c = list[i];
-            if (c == address(0)) revert InvalidCustodian();
-            if (c == address(this)) revert InvalidCustodian();
             if (c == protocol_) revert InvalidCustodian();
             if (c.code.length == 0) revert InvalidCustodian();
             for (uint256 j; j < i; j++) {
@@ -446,7 +444,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     }
 
     function _due(Release memory release) internal view returns (uint256) {
-        if (release.amount == 0) return 0;
         if (block.timestamp >= release.end) return release.amount;
         uint256 elapsed = block.timestamp - release.last;
         return uint256(release.amount) * elapsed / (release.end - release.last);
@@ -495,7 +492,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     }
 
     function _pushToken(address token, address to, uint256 amount, bool maybeShare) internal {
-        if (amount == 0) return;
         if (maybeShare) {
             uint256 shareId = _idOf[token];
             if (shareId != 0) {

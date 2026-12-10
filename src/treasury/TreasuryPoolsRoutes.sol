@@ -7,7 +7,7 @@ import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
 import { IUnlockCallback } from "v4-core/interfaces/callback/IUnlockCallback.sol";
 import { TickMath } from "v4-core/libraries/TickMath.sol";
 import { PoolKey } from "v4-core/types/PoolKey.sol";
-import { Currency, CurrencyLibrary } from "v4-core/types/Currency.sol";
+import { Currency } from "v4-core/types/Currency.sol";
 import { BalanceDelta } from "v4-core/types/BalanceDelta.sol";
 import { IndexPools } from "../index/pools/IndexPools.sol";
 import { IMetricFactory } from "../interfaces/metric/IMetricFactory.sol";
@@ -54,8 +54,6 @@ interface ITreasuryPools {
 /// @dev A copy of `TreasuryRoutes` with the index parts moved to the shared `IndexPools`
 /// (`docs/specs/index-pools-integrators.md`, (b) and its 2026-12-10 update).
 abstract contract TreasuryPoolsRoutes is ReentrancyGuard, IUnlockCallback, IMetricSwapCallback {
-    using CurrencyLibrary for Currency;
-
     enum Venue {
         V4,
         METRIC,
@@ -121,7 +119,6 @@ abstract contract TreasuryPoolsRoutes is ReentrancyGuard, IUnlockCallback, IMetr
         if (address(poolManager_) == address(0)) {
             revert ZeroAddress();
         }
-        if (address(pools_) == address(0)) revert ZeroAddress();
         // The cut must come here, and the pools' hooks must be approved by this treasury's
         // own manager.
         if (pools_.protocol() != address(this)) revert WrongPools();
@@ -379,8 +376,7 @@ abstract contract TreasuryPoolsRoutes is ReentrancyGuard, IUnlockCallback, IMetr
         returns (uint256 received)
     {
         if (amount > uint256(uint128(type(int128).max))) revert AboveMaximum();
-        // A chain without Metric leaves the factory unset, and then no pool is known.
-        if (address(metricFactory) == address(0)) revert UnknownPool();
+        // A chain without Metric leaves the factory unset, and the call below then reverts.
         if (!metricFactory.isPool(hop.pool)) revert UnknownPool();
         MetricImmutables memory imm = IMetricPool(hop.pool).getImmutables();
         bool zeroForOne = imm.token0 == tokenIn;
@@ -404,7 +400,6 @@ abstract contract TreasuryPoolsRoutes is ReentrancyGuard, IUnlockCallback, IMetr
                 ""
             );
         active = address(0);
-        activeLeft = 0;
         // The pool's report is the output; the balance check in `_hop` backs it.
         int128 output = zeroForOne ? amount1 : amount0;
         if (output < 0) received = uint256(-int256(output));

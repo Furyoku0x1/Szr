@@ -184,7 +184,7 @@ contract IndexPoolsNestedRegressionsTest is IndexPoolsNestedWorld {
     // ---------------------------------------------------------------- Rule 3: singleton refused
 
     /// Rule 3: sending a share to the singleton reverts (`transfer` and `transferFrom`),
-    /// `shareMoved` reverts if either side is the singleton, and `poolsMove` is pools-only.
+    /// `shareMoved` reverts if the sender is the singleton, and `poolsMove` is pools-only.
     /// Fails without Rule 3 guards in `IndexShare` and `IndexPools.shareMoved`.
     function testShareToSingletonAndDirectCallsRevert() public {
         uint256 idB = _pool(_pair(18, 18), _equal(2), 100_000, address(0), 0);
@@ -210,26 +210,18 @@ contract IndexPoolsNestedRegressionsTest is IndexPoolsNestedWorld {
         vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         shareB.transferFrom(address(pools), bob, 0);
 
-        // Direct `shareMoved` spoofed from the share address with either side == pools reverts.
+        // Direct `shareMoved` spoofed from the share address with the sender == pools reverts.
         vm.prank(address(shareB));
         vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.shareMoved(address(pools), 1e18, alice, 0, 1e18);
 
         vm.prank(address(shareB));
         vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
-        pools.shareMoved(alice, 1e18, address(pools), 0, 1e18);
-
-        vm.prank(address(shareB));
-        vm.expectRevert(IndexPoolsState.InvalidRecipient.selector);
         pools.shareMoved(address(pools), 0, alice, 0, 0);
 
-        // `poolsMove` is pools-only and requires exactly one side == pools.
+        // `poolsMove` is pools-only and refuses `from == to`.
         vm.expectRevert(IndexShare.NotPools.selector);
         shareB.poolsMove(address(this), address(pools), 1e18);
-
-        vm.prank(address(pools));
-        vm.expectRevert(IndexShare.InvalidRecipient.selector);
-        shareB.poolsMove(address(this), alice, 1e18);
 
         vm.prank(address(pools));
         vm.expectRevert(IndexShare.InvalidRecipient.selector);

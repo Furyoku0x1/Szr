@@ -41,8 +41,6 @@ contract IndexCustodianFees {
     function setPools(address pools_) external {
         if (msg.sender != deployer) revert NotDeployer();
         if (address(pools) != address(0)) revert PoolsAlreadySet();
-        if (pools_ == address(0)) revert InvalidPools();
-        if (pools_ == address(this)) revert InvalidPools();
         if (pools_.code.length == 0) revert InvalidPools();
         // A pools contract answers `liquidity()` with a module whose `manager()` is non-zero
         // (what `send` needs); refusing anything else keeps a wrong address from being locked
