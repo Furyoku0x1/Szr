@@ -7,9 +7,9 @@ import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
 import { console } from "forge-std/console.sol";
 import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsRouter } from "../src/index/IndexPoolsRouter.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsRouter } from "../src/index/periphery/IndexPoolsRouter.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken, RuleProbe } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
 

@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
-import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
+import { ISzrLiquidity } from "../../interfaces/ISzrModules.sol";
 
 interface IIndexPoolsCustodianFees {
     function liquidity() external view returns (ISzrLiquidity);

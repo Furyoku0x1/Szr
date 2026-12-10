@@ -3,9 +3,9 @@ pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice Spec "Safety": the limits at their edges, 0 and 18 decimals, 2 and 8 tokens, and

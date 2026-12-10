@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice The outflow limit in the singleton: per pool and per token even when pools share a

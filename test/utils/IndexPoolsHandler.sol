@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
 import { IIndexPools } from "./IndexPoolsWorld.sol";
 import { IndexPoolsSink, Snap } from "./IndexPoolsHandlerBase.sol";
 import { IndexPoolsSwapHandler } from "./IndexPoolsSwapHandler.sol";

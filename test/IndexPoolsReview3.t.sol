@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
 

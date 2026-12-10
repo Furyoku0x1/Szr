@@ -4,9 +4,9 @@ pragma solidity 0.8.30;
 import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
 import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsRouter } from "../src/index/IndexPoolsRouter.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsRouter } from "../src/index/periphery/IndexPoolsRouter.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsRouterBase, PoolsRouterNoReceive } from "./IndexPoolsRouter.t.sol";
 

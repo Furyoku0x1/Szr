@@ -3,9 +3,9 @@ pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
-import { IndexShare } from "../../src/index/IndexShare.sol";
-import { IndexPools } from "../../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
+import { IndexShare } from "../../src/index/pools/IndexShare.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
 import { INestedIndexPools } from "./IndexPoolsNestedWorld.sol";
 import { NSnap, NestedHolder } from "./IndexPoolsNestedHandlerBase.sol";
 import { NestedHandler } from "./IndexPoolsNestedHandler.sol";

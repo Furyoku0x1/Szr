@@ -3,7 +3,7 @@ pragma solidity 0.8.30;
 
 import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
-import { IndexPools } from "./IndexPools.sol";
+import { IndexPools } from "../pools/IndexPools.sol";
 
 interface IPoolsRouterWeth {
     function deposit() external payable;

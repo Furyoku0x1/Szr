@@ -5,10 +5,10 @@ import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/pools/IndexPoolsAux.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IIndexPools, IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
 

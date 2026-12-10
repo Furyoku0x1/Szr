@@ -6,7 +6,7 @@ import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 import { IndexMath } from "../src/index/IndexMath.sol";
 import { IndexPool } from "../src/index/IndexPool.sol";
 import { IndexPoolFactory } from "../src/index/IndexPoolFactory.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsWorld } from "./utils/IndexPoolsWorld.sol";
 

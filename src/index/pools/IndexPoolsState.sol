@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { ReentrancyGuardTransient } from "solady/utils/ReentrancyGuardTransient.sol";
 import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
-import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
+import { ISzrLiquidity } from "../../interfaces/ISzrModules.sol";
 import { IndexShare } from "./IndexShare.sol";
 
 /// @notice Shared storage layout, types, constants, events, errors and helpers for `IndexPools`

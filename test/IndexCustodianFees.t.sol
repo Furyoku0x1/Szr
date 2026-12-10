@@ -2,9 +2,9 @@
 pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexCustodianFees } from "../src/index/IndexCustodianFees.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexCustodianFees } from "../src/index/periphery/IndexCustodianFees.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { INestedIndexPools } from "./utils/IndexPoolsNestedWorld.sol";
 import { IndexPoolsCustodianWorld } from "./IndexPoolsCustodianKit.t.sol";

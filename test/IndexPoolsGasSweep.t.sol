@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsAux } from "../src/index/IndexPoolsAux.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsAux } from "../src/index/pools/IndexPoolsAux.sol";
 import { IndexPoolsHooksBase, PoolsHook } from "./utils/IndexPoolsHookMocks.sol";
 
 /// @notice Sweeps of the gas given to a swap, from far too little to plenty: invariants 5 and 6

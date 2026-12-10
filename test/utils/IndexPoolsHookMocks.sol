@@ -4,7 +4,7 @@ pragma solidity 0.8.30;
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IIndexHookCalls } from "../../src/interfaces/IIndexHook.sol";
 import { IIndexPoolsHook } from "../../src/interfaces/IIndexPoolsHook.sol";
-import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
 import { IIndexPools, IndexPoolsWorld } from "./IndexPoolsWorld.sol";
 
 /// One recorded hook call: what the hook was given, who called it, and the first stored

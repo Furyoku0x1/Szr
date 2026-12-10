@@ -3,12 +3,14 @@ pragma solidity 0.8.30;
 
 import { console } from "forge-std/console.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsNestedWorld, INestedIndexPools } from "./utils/IndexPoolsNestedWorld.sol";
 import {
-    Call as BatchCall, CustodianActor, MockV4Custodian
+    Call as BatchCall,
+    CustodianActor,
+    MockV4Custodian
 } from "./IndexPoolsCustodianKit.t.sol";
 
 /// @notice Records runs of the real `IndexPools` for the Lean models in `proofs/` to replay
@@ -523,8 +525,7 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         for (uint256 i; i < texts.length; i++) {
             _line(string.concat("SUB ", texts[i]));
         }
-        (bool ok, bytes memory out) =
-            who[ac].call(abi.encodeCall(CustodianActor.run, (calls)));
+        (bool ok, bytes memory out) = who[ac].call(abi.encodeCall(CustodianActor.run, (calls)));
         assertEq(ok, expected, texts[0]);
         ops++;
         if (!ok) refused++;
@@ -552,7 +553,8 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         );
         if (steps.length != 0) {
             texts[1] = _swapText(ac, ac, steps);
-            calls[1] = BatchCall(address(pools), abi.encodeCall(pools.swap, (steps, who[ac], FAR)));
+            calls[1] =
+                BatchCall(address(pools), abi.encodeCall(pools.swap, (steps, who[ac], FAR)));
         }
         texts[count - 1] = _n(_n(_n(_n("transfer", id), ac), back), amount);
         calls[count - 1] = BatchCall(share, abi.encodeCall(ERC20.transfer, (who[back], amount)));

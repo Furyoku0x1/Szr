@@ -5,7 +5,7 @@ import { Test } from "forge-std/Test.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexMath } from "../../src/index/IndexMath.sol";
-import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
 import { INestedIndexPools } from "./IndexPoolsNestedWorld.sol";
 
 /// @notice A contract holder that never collects by itself: it only moves what it is told to.

@@ -5,8 +5,8 @@ import { Test } from "forge-std/Test.sol";
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IndexMath } from "../../src/index/IndexMath.sol";
-import { IndexPools } from "../../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
 import { IIndexPools } from "./IndexPoolsWorld.sol";
 
 /// @notice A contract holder of shares that never collects: it can only pass shares on.

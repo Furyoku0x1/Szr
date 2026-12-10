@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { KitLog, IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice Spec "Swaps" and invariant 7: split, chained and cyclic steps, net settlement and

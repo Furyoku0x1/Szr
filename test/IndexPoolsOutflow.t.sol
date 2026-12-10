@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import { IndexMath } from "../src/index/IndexMath.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexPoolsSwapsKit } from "./utils/IndexPoolsSwapsKit.sol";
 
 /// @notice The outflow limit of `IndexPool`, ported to the singleton: every case of

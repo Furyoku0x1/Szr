@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
-import { IndexPools } from "../src/index/IndexPools.sol";
-import { IndexPoolsState } from "../src/index/IndexPoolsState.sol";
+import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexPoolsHooksBase, PoolsHook } from "./utils/IndexPoolsHookMocks.sol";
 
 /// @notice Everything a swap is refused for before any hook is called, hook approval, and

@@ -2,7 +2,7 @@
 pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
-import { IndexShare } from "../src/index/IndexShare.sol";
+import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexPoolsNestedWorld } from "./utils/IndexPoolsNestedWorld.sol";
 import { NestedHolder } from "./utils/IndexPoolsNestedHandlerBase.sol";
 import { NestedHandlerFull } from "./utils/IndexPoolsNestedHandlerFull.sol";

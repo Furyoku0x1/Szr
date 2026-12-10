@@ -2,9 +2,9 @@
 pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
-import { IIndexPoolsHook } from "../interfaces/IIndexPoolsHook.sol";
-import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
-import { IndexMath } from "./IndexMath.sol";
+import { IIndexPoolsHook } from "../../interfaces/IIndexPoolsHook.sol";
+import { ISzrLiquidity } from "../../interfaces/ISzrModules.sol";
+import { IndexMath } from "../IndexMath.sol";
 import { IndexShare } from "./IndexShare.sol";
 import { IndexPoolsState } from "./IndexPoolsState.sol";
 import { IndexPoolsAux } from "./IndexPoolsAux.sol";

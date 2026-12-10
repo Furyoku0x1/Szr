@@ -4,9 +4,9 @@ pragma solidity 0.8.30;
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { LibClone } from "solady/utils/LibClone.sol";
 import { SafeCastLib } from "solady/utils/SafeCastLib.sol";
-import { IIndexHookCalls } from "../interfaces/IIndexHook.sol";
-import { ISzrLiquidity } from "../interfaces/ISzrModules.sol";
-import { IndexMath } from "./IndexMath.sol";
+import { IIndexHookCalls } from "../../interfaces/IIndexHook.sol";
+import { ISzrLiquidity } from "../../interfaces/ISzrModules.sol";
+import { IndexMath } from "../IndexMath.sol";
 import { IndexShare } from "./IndexShare.sol";
 import { IndexPoolsState } from "./IndexPoolsState.sol";
 

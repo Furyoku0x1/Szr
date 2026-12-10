@@ -2,8 +2,8 @@
 pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
-import { IndexPoolsState } from "../../src/index/IndexPoolsState.sol";
-import { IndexPools } from "../../src/index/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
+import { IndexPools } from "../../src/index/pools/IndexPools.sol";
 import { NestedHandlerBase, NSnap } from "./IndexPoolsNestedHandlerBase.sol";
 
 /// What a swap's checks need to remember from before it ran.
