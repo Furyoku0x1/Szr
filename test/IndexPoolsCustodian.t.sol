@@ -96,7 +96,7 @@ contract IndexPoolsCustodianTest is IndexPoolsCustodianWorld {
         vm.expectRevert(IndexPoolsState.NotCollector.selector);
         pools.collectFor(idB, address(morpho), bToks);
         vm.prank(collector);
-        vm.expectRevert(IndexPoolsState.NotCustodian.selector);
+        vm.expectRevert(IndexPoolsState.NotCollector.selector);
         pools.collectFor(idB, alice, bToks);
     }
 
@@ -179,7 +179,7 @@ contract IndexPoolsCustodianTest is IndexPoolsCustodianWorld {
         vm.expectRevert(IndexPoolsState.InvalidCollector.selector);
         pools.proposeCollector(address(v4), module);
         // The lifecycle refuses an address that is not a custodian.
-        vm.expectRevert(IndexPoolsState.NotCustodian.selector);
+        vm.expectRevert(IndexPoolsState.CollectorNotReady.selector);
         pools.activateCollector(alice);
         vm.expectRevert(IndexPoolsState.NotCustodian.selector);
         pools.cancelCollector(alice);

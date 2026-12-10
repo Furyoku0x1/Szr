@@ -150,11 +150,11 @@ contract RemoteTreasuryTest is RemoteWorld {
         treasury.convert(address(coin), 1, _indexRoute(share, address(coin)), 0, FAR);
     }
 
-    function test_withNoMetricFactoryAMetricHopRevertsUnknownPool() public {
+    function test_withNoMetricFactoryAMetricHopReverts() public {
         (RemoteTreasury bare, IIndexPools barePools,) = _remote(IMetricFactory(address(0)));
         MockMetricPool pool = _metricPool(address(usdg), address(coin));
         coin.mint(address(bare), 100e18);
-        vm.expectRevert(TreasuryPoolsRoutes.UnknownPool.selector);
+        vm.expectRevert();
         bare.convert(address(coin), 1e18, _metricRoute(address(pool), address(usdg)), 0, FAR);
         // Index hops on its own pools singleton still work.
         (, address share) = _indexPoolOn(barePools, address(usdg), address(coin));

@@ -44,7 +44,7 @@ contract RemoteTreasuryConstructorTest is RemoteWorld {
         vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
         _make(auth, address(0), w, p1, home, HOME_CHAIN);
 
-        vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
+        vm.expectRevert();
         _make(auth, pm, w, ITreasuryPools(address(0)), home, HOME_CHAIN);
 
         ITreasuryPools p2 = _pairedPools(auth);

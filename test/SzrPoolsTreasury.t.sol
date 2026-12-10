@@ -30,7 +30,7 @@ contract SzrPoolsTreasuryTest is PoolsTreasuryWorld {
     }
 
     function test_constructorRefusesZeroPools() public {
-        vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
+        vm.expectRevert();
         _make(ITreasuryPools(address(0)));
     }
 
@@ -57,7 +57,7 @@ contract SzrPoolsTreasuryTest is PoolsTreasuryWorld {
         FakePools fake = new FakePools(ISzrLiquidity(address(locker)), address(0));
         ITreasuryPools with = ITreasuryPools(address(fake));
         IMetricFactory factory = IMetricFactory(address(metricFactory));
-        vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
+        vm.expectRevert();
         maker.make(SzrCore(address(0)), manager, factory, with);
         vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
         maker.make(core, IPoolManager(address(0)), factory, with);

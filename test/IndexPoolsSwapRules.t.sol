@@ -139,25 +139,67 @@ contract IndexPoolsSwapRulesTest is IndexPoolsSwapsKit {
     /// Every step books its own `Swapped` event, in step order, with the pool and both tokens
     /// indexed and the swap's caller in the data.
     function testEachStepEmitsItsOwnSwappedEvent() public {
-        IndexPools.Step[] memory steps =
-            _two(_good(), _step(id, list[1], list[2], pools.CHAIN(), true));
+        IndexPools.Step[] memory steps = _two(
+            _step(id, list[0], list[1], 100e18, true),
+            _step(id, list[1], list[2], pools.CHAIN(), true)
+        );
+        uint256[] memory held = pools.balances(id);
         vm.recordLogs();
         (uint256[] memory ins, uint256[] memory outs) = _run(steps, bob);
         Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256[] memory after_ = pools.balances(id);
         uint256 seen;
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].topics[0] != IndexPoolsState.Swapped.selector) continue;
             assertEq(uint256(logs[i].topics[1]), id);
             assertEq(address(uint160(uint256(logs[i].topics[2]))), steps[seen].tokenIn);
             assertEq(address(uint160(uint256(logs[i].topics[3]))), steps[seen].tokenOut);
-            (address sender, uint256 amountIn, uint256 amountOut,) =
+            (address sender, uint256 amountIn, uint256 amountOut, uint256 feePaid) =
                 abi.decode(logs[i].data, (address, uint256, uint256, uint256));
             assertEq(sender, address(this));
             assertEq(amountIn, ins[seen]);
             assertEq(amountOut, outs[seen]);
+            // Step one's fee is its input less the rise of token 0; step two's input is
+            // step one's output, which raised token 1 and then left it, so it is worked out
+            // from the exact-in formula.
+            if (seen == 0) {
+                assertEq(feePaid, amountIn - (after_[0] - held[0]));
+            } else {
+                assertEq(feePaid, (amountIn * FEE + 1e18 - 1) / 1e18);
+            }
+            assertTrue(feePaid != FEE);
             seen++;
         }
         assertEq(seen, 2);
+    }
+
+    function _swappedFee() internal returns (uint256 feePaid) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 seen;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].topics[0] != IndexPoolsState.Swapped.selector) continue;
+            (,,, feePaid) = abi.decode(logs[i].data, (address, uint256, uint256, uint256));
+            seen++;
+        }
+        assertEq(seen, 1);
+    }
+
+    function _feeMatchesStored(bool exactIn) internal {
+        uint256 held = pools.balances(id)[0];
+        vm.recordLogs();
+        (uint256[] memory ins,) = _run(_one(_step(id, list[0], list[1], 100e18, exactIn)), bob);
+        uint256 feePaid = _swappedFee();
+        assertEq(feePaid, ins[0] - (pools.balances(id)[0] - held));
+        assertGt(feePaid, 0);
+        assertTrue(feePaid != FEE);
+    }
+
+    function testSwappedReportsFeePaidExactIn() public {
+        _feeMatchesStored(true);
+    }
+
+    function testSwappedReportsFeePaidExactOut() public {
+        _feeMatchesStored(false);
     }
 
     // ---------------------------------------------------------------- limits

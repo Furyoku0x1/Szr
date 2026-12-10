@@ -413,7 +413,7 @@ contract IndexPools is IndexPoolsState {
         _checkBalanceCap(p, indexIn, amountIn);
         _settleBookedStep(step.id, p, step.tokenIn, indexIn, indexOut, quote);
         emit Swapped(
-            step.id, msg.sender, step.tokenIn, step.tokenOut, amountIn, amountOut, p.swapFee
+            step.id, msg.sender, step.tokenIn, step.tokenOut, amountIn, amountOut, quote.paidFee
         );
     }
 

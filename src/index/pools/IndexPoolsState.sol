@@ -236,6 +236,7 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     event Claimed(
         address indexed holder, address indexed token, address indexed recipient, uint256 amount
     );
+    /// @dev feePaid: fee charged for the step in raw units of tokenIn, protocol cut included.
     event Swapped(
         uint256 indexed id,
         address sender,
@@ -243,7 +244,7 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         address indexed tokenOut,
         uint256 amountIn,
         uint256 amountOut,
-        uint256 fee
+        uint256 feePaid
     );
     event Donated(
         uint256 indexed id,

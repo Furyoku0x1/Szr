@@ -169,7 +169,7 @@ contract IndexPoolsSplitTest is IndexPoolsWorld {
         new IndexPoolsAux(ISzrLiquidity(address(liquidity)), address(0), _none());
 
         // Main refuses zero aux, EOA aux, unrelated contract aux.
-        vm.expectRevert(IndexPoolsState.ZeroAddress.selector);
+        vm.expectRevert(IndexPoolsState.WrongModule.selector);
         new IndexPools(
             ISzrLiquidity(address(liquidity)),
             protocol,

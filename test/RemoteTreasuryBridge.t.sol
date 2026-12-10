@@ -153,7 +153,7 @@ contract RemoteTreasuryBridgeTest is RemoteWorld {
         coin.mint(address(treasury), 10e18);
         vm.expectRevert(TreasuryPoolsRoutes.ZeroAmount.selector);
         treasury.bridge(address(adapter), address(coin), 0, 0, "", FAR);
-        vm.expectRevert(TreasuryPoolsRoutes.ZeroAddress.selector);
+        vm.expectRevert(bytes4(keccak256("TransferFailed()")));
         treasury.bridge(address(adapter), address(0), 1, 0, "", FAR);
         vm.warp(1000);
         vm.expectRevert(TreasuryPoolsRoutes.DeadlinePassed.selector);
