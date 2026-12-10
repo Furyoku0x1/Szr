@@ -203,7 +203,7 @@ contract IndexPoolsDifferentialTest is IndexPoolsWorld {
 
         s.legacy =
             IndexPool(factory.create("Index", "IDX", s.list, s.weights, s.fee, address(0), 0));
-        s.id = pools.create("Index", "IDX", s.list, s.weights, s.fee, address(0), 0);
+        s.id = pools.create("Index", "IDX", s.list, s.weights, s.fee, address(0));
 
         uint256[] memory amounts = new uint256[](count);
         for (uint256 i; i < count; i++) {

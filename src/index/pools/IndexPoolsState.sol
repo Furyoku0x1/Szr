@@ -40,7 +40,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         // Slot 0: read on every swap, written only at creation and `start`.
         address hook;
         uint64 swapFee;
-        uint24 hookGas;
         uint8 flags;
         // Slot 1: share supply, unreleased mask (one bit per fee token), inner-pool mask, and
         // total fee token count.
@@ -88,8 +87,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     struct PoolInfo {
         address creator;
         address hook;
-        uint24 hookGas;
-        bool hookApproved;
         bool callsBefore;
         bool callsAfter;
         uint64 swapFee;
@@ -115,13 +112,10 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     uint256 internal constant _PROTOCOL_CUT_BPS = 1500;
     uint256 internal constant _DONATION_CUT_BPS = 3000;
     uint256 internal constant _DONATION_RELEASE = 24 hours;
-    uint256 internal constant _MAX_HOOK_GAS = 8_000_000;
     uint256 internal constant _MIN_START_SHARES = 1e12;
     uint256 internal constant _MIN_START_INDEX = 1e12;
     uint256 internal constant _OUTFLOW_WINDOW = 24 hours;
     uint256 internal constant _OUTFLOW_FLOOR = 70e16;
-    uint256 internal constant _HOOK_CALL_GAS = 10_000;
-    uint256 internal constant _CALLS_GAS = 30_000;
     uint256 internal constant _MAX_STEPS = 8;
     uint256 internal constant _MAX_CUSTODIANS = 4;
     uint256 internal constant _COLLECTOR_DELAY = 7 days;
@@ -131,7 +125,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     uint256 internal constant Q128 = 1 << 128;
     uint8 internal constant FLAG_COUNT_MASK = 0x0f;
     uint8 internal constant FLAG_STARTED = 0x10;
-    uint8 internal constant FLAG_APPROVED = 0x20;
     uint8 internal constant FLAG_BEFORE = 0x40;
     uint8 internal constant FLAG_AFTER = 0x80;
     /// Same transient slot as Solady `ReentrancyGuardTransient`, always transient.
@@ -160,12 +153,11 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     address internal immutable _custodian3;
 
     uint256 internal _poolCount;
-    bool internal _openHooks;
     /// Stored rather than immutable because `IndexPoolsAux` is deployed before `IndexPools`,
     /// while `IndexPools` deploys `IndexShare` in its constructor so `IndexShare.pools` points
-    /// at `IndexPools`. Packed with `_openHooks` in slot 1 so every existing slot stays put.
+    /// at `IndexPools`.
     address internal _shareImplementation;
-    mapping(address hook => uint32) internal _approvedHookGas;
+    mapping(address hook => bool) internal _approvedHooks;
     mapping(address token => uint256) internal _owed;
     mapping(address holder => mapping(address token => uint256)) internal _deferred;
     mapping(address share => uint256) internal _idOf;
@@ -185,7 +177,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error WeightsNotWhole();
     error TooManyDecimals();
     error InvalidSwapFee();
-    error InvalidHookGas();
     error ZeroAddress();
     error NotManager();
     error HookNotApproved();
@@ -205,8 +196,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error Slippage();
     error TransferMismatch();
     error ZeroAmount();
-    error InsufficientGas();
-    error HookBlocked();
     error BalanceTooHigh();
     error UnknownPool();
     error NotShare();
@@ -214,6 +203,7 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error InvalidChain();
     error HookNested();
     error ShareAsToken();
+    error ShareDeferred();
     error TooManyFeeTokens();
     error InnerAfterShare();
     error DirectCall();
@@ -228,14 +218,9 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error FlashedCustodian();
 
     event PoolCreated(
-        uint256 indexed id,
-        address indexed share,
-        address indexed creator,
-        address hook,
-        bool hookApproved
+        uint256 indexed id, address indexed share, address indexed creator, address hook
     );
-    event HookApproved(address indexed hook, uint32 gas);
-    event OpenHooksSet(bool open);
+    event HookApproved(address indexed hook, bool approved);
     event Started(
         uint256 indexed id, address indexed creator, uint256 shares, uint256[] amounts
     );

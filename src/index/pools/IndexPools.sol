@@ -50,13 +50,10 @@ contract IndexPools is IndexPoolsState {
     uint256 public constant PROTOCOL_CUT_BPS = _PROTOCOL_CUT_BPS;
     uint256 public constant DONATION_CUT_BPS = _DONATION_CUT_BPS;
     uint256 public constant DONATION_RELEASE = _DONATION_RELEASE;
-    uint256 public constant MAX_HOOK_GAS = _MAX_HOOK_GAS;
     uint256 public constant MIN_START_SHARES = _MIN_START_SHARES;
     uint256 public constant MIN_START_INDEX = _MIN_START_INDEX;
     uint256 public constant OUTFLOW_WINDOW = _OUTFLOW_WINDOW;
     uint256 public constant OUTFLOW_FLOOR = _OUTFLOW_FLOOR;
-    uint256 public constant HOOK_CALL_GAS = _HOOK_CALL_GAS;
-    uint256 public constant CALLS_GAS = _CALLS_GAS;
     uint256 public constant MAX_STEPS = _MAX_STEPS;
     uint256 public constant CHAIN = _CHAIN;
     address public constant DEAD = _DEAD;
@@ -206,12 +203,8 @@ contract IndexPools is IndexPoolsState {
         return _poolCount;
     }
 
-    function openHooks() external view returns (bool) {
-        return _openHooks;
-    }
-
-    function approvedHookGas(address hook) external view returns (uint32) {
-        return _approvedHookGas[hook];
+    function isHookApproved(address hook) external view returns (bool) {
+        return _approvedHooks[hook];
     }
 
     function owed(address token) external view returns (uint256) {
@@ -337,25 +330,23 @@ contract IndexPools is IndexPoolsState {
             address hook = p.hook;
             if (hook == address(0)) continue;
             if (hook == msg.sender) continue;
-            uint8 flags = p.flags;
-            if (flags & flag == 0) continue;
-            bytes memory data = isBefore
-                ? abi.encodeCall(
-                    IIndexPoolsHook.beforeSwap,
-                    (step.id, msg.sender, step.tokenIn, step.tokenOut)
-                )
-                : abi.encodeCall(
-                    IIndexPoolsHook.afterSwap,
-                    (
+            if (p.flags & flag == 0) continue;
+            _setInHook(true);
+            if (isBefore) {
+                IIndexPoolsHook(hook)
+                    .beforeSwap(step.id, msg.sender, step.tokenIn, step.tokenOut);
+            } else {
+                IIndexPoolsHook(hook)
+                    .afterSwap(
                         step.id,
                         msg.sender,
                         step.tokenIn,
                         step.tokenOut,
                         amountsIn[i],
                         amountsOut[i]
-                    )
-                );
-            _runHook(hook, p.hookGas, flags & FLAG_APPROVED != 0, isBefore, data);
+                    );
+            }
+            _setInHook(false);
         }
     }
 
@@ -484,57 +475,6 @@ contract IndexPools is IndexPoolsState {
         netTokens[netCount] = token;
         netDeltas[netCount] = delta;
         return (netCount + 1, netCount);
-    }
-
-    // ---------------------------------------------------------------- hooks
-
-    /// Runs a single hook call under the singleton gas rule. `data` is already encoded so
-    /// `gasleft()` is measured immediately before the call.
-    function _runHook(
-        address hook,
-        uint256 hookGas,
-        bool approved,
-        bool isBefore,
-        bytes memory data
-    ) internal {
-        uint256 full = hookGas * 64 / 63 + _HOOK_CALL_GAS;
-        uint256 available = gasleft();
-        bool strict;
-        uint256 gasToGive = hookGas;
-        if (available < full) {
-            if (!approved) revert InsufficientGas();
-            strict = true;
-            gasToGive = available;
-        }
-        bool canBlock;
-        if (approved) canBlock = isBefore;
-        _setInHook(true);
-        (bool ok, bool blocked) = _callHook(hook, gasToGive, data, canBlock);
-        _setInHook(false);
-        if (blocked) revert HookBlocked();
-        if (strict) {
-            if (!ok) revert InsufficientGas();
-        }
-    }
-
-    /// Calls the hook and copies at most four bytes of return data so a hostile hook cannot
-    /// return-bomb the caller.
-    function _callHook(address target, uint256 gasAmount, bytes memory data, bool canBlock)
-        internal
-        returns (bool ok, bool blocked)
-    {
-        uint256 refusal = uint32(IIndexPoolsHook.Blocked.selector);
-        assembly ("memory-safe") {
-            ok := call(gasAmount, target, 0, add(data, 0x20), mload(data), 0, 0)
-            if iszero(ok) {
-                if canBlock {
-                    if eq(returndatasize(), 4) {
-                        returndatacopy(0, 0, 4)
-                        blocked := eq(shr(224, mload(0)), refusal)
-                    }
-                }
-            }
-        }
     }
 
     // ---------------------------------------------------------------- pricing

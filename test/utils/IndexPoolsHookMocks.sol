@@ -341,7 +341,9 @@ contract PoolsDriver {
         external
         returns (bool firstOk, bytes memory firstError)
     {
-        try pools.swap(first, address(this), type(uint256).max) {
+        // Cap the first call so `Mode.Burn` (infinite loop) OOGs promptly even under
+        // Amsterdam's `type(int64).max` test gas limit.
+        try pools.swap{ gas: 5_000_000 }(first, address(this), type(uint256).max) {
             firstOk = true;
         } catch (bytes memory err) {
             firstError = err;
@@ -382,25 +384,18 @@ abstract contract IndexPoolsHooksBase is IndexPoolsWorld {
         return new PoolsHook(pools);
     }
 
-    /// A started pool on `list` with `hook`, approved or open, its hook funded for acts.
-    function _make(address[] memory list, address hook, uint32 gas, bool approved)
-        internal
-        returns (uint256 id)
-    {
-        if (approved) pools.setHookApproved(hook, gas);
-        else pools.setOpenHooks(true);
-        id = pools.create("Index", "IDX", list, _equal(list.length), FEE, hook, gas);
+    /// A started pool on `list` with approved `hook`, its hook funded for acts.
+    function _make(address[] memory list, address hook) internal returns (uint256 id) {
+        pools.setHookApproved(hook, true);
+        id = pools.create("Index", "IDX", list, _equal(list.length), FEE, hook);
         _start(id, _units(1e6, 1e6), 1e24);
         _fundAll(address(this), list, 1e40);
         _fundAll(hook, list, 1e30);
     }
 
-    function _fresh(address hook, uint32 gas, bool approved)
-        internal
-        returns (uint256 id, address[] memory list)
-    {
+    function _fresh(address hook) internal returns (uint256 id, address[] memory list) {
         list = _tokens(_same(18, 2));
-        id = _make(list, hook, gas, approved);
+        id = _make(list, hook);
     }
 
     function _one(uint256 id, address[] memory list, uint256 amount)
@@ -443,10 +438,6 @@ abstract contract IndexPoolsHooksBase is IndexPoolsWorld {
         assembly ("memory-safe") {
             selector := mload(add(ret, 32))
         }
-    }
-
-    function _full(uint256 hookGas) internal view returns (uint256) {
-        return hookGas * 64 / 63 + pools.HOOK_CALL_GAS();
     }
 
     function _swapAs(address who, IndexPools.Step[] memory steps)

@@ -27,13 +27,10 @@ interface IIndexPools {
     function PROTOCOL_CUT_BPS() external view returns (uint256);
     function DONATION_CUT_BPS() external view returns (uint256);
     function DONATION_RELEASE() external view returns (uint256);
-    function MAX_HOOK_GAS() external view returns (uint256);
     function MIN_START_SHARES() external view returns (uint256);
     function MIN_START_INDEX() external view returns (uint256);
     function OUTFLOW_WINDOW() external view returns (uint256);
     function OUTFLOW_FLOOR() external view returns (uint256);
-    function HOOK_CALL_GAS() external view returns (uint256);
-    function CALLS_GAS() external view returns (uint256);
     function MAX_STEPS() external view returns (uint256);
     function CHAIN() external view returns (uint256);
     function DEAD() external view returns (address);
@@ -43,22 +40,19 @@ interface IIndexPools {
     function protocol() external view returns (address);
     function shareImplementation() external view returns (address);
     function poolCount() external view returns (uint256);
-    function openHooks() external view returns (bool);
-    function approvedHookGas(address hook) external view returns (uint32);
+    function isHookApproved(address hook) external view returns (bool);
     function owed(address token) external view returns (uint256);
     function deferred(address holder, address token) external view returns (uint256);
     function idOf(address share) external view returns (uint256);
 
-    function setHookApproved(address hook, uint32 gas) external;
-    function setOpenHooks(bool open) external;
+    function setHookApproved(address hook, bool approved) external;
     function create(
         string calldata name,
         string calldata symbol,
         address[] calldata tokens_,
         uint256[] calldata weights_,
         uint256 swapFee,
-        address hook,
-        uint32 hookGas
+        address hook
     ) external returns (uint256 id);
     function start(uint256 id, uint256[] calldata amounts, uint256 shares, uint256 deadline)
         external;
@@ -187,10 +181,10 @@ contract IndexPoolsWorld is Test {
         uint256[] memory weights,
         uint256 fee,
         address hook,
-        uint32 gas
+        uint32
     ) internal returns (uint256 id) {
-        if (hook != address(0)) pools.setHookApproved(hook, gas);
-        id = pools.create("Index", "IDX", list, weights, fee, hook, gas);
+        if (hook != address(0)) pools.setHookApproved(hook, true);
+        id = pools.create("Index", "IDX", list, weights, fee, hook);
     }
 
     /// Starts pool `id` with `units` whole tokens of each, and `shares` shares.

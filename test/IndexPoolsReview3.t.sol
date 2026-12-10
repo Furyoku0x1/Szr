@@ -162,14 +162,14 @@ contract IndexPoolsReview3Test is IndexPoolsWorld {
         first[0] = impl;
         first[1] = high;
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("ImplFirst", "IF", first, _equal(2), FEE, address(0), 0);
+        pools.create("ImplFirst", "IF", first, _equal(2), FEE, address(0));
 
         // shareImplementation in position 1: [low, impl]
         address[] memory second = new address[](2);
         second[0] = low;
         second[1] = impl;
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("ImplSecond", "IS", second, _equal(2), FEE, address(0), 0);
+        pools.create("ImplSecond", "IS", second, _equal(2), FEE, address(0));
 
         // shareImplementation in the middle of a 3-token pool: [low, impl, high]
         address[] memory middle = new address[](3);
@@ -181,7 +181,7 @@ contract IndexPoolsReview3Test is IndexPoolsWorld {
         w3[1] = 3e17;
         w3[2] = 4e17;
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("ImplMid", "IM", middle, w3, FEE, address(0), 0);
+        pools.create("ImplMid", "IM", middle, w3, FEE, address(0));
 
         assertEq(pools.poolCount(), countBefore);
     }

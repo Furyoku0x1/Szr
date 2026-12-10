@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexShare } from "../../src/index/pools/IndexShare.sol";
 import { IndexPools } from "../../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
 import { INestedIndexPools } from "./IndexPoolsNestedWorld.sol";
 import { NSnap, NestedHolder } from "./IndexPoolsNestedHandlerBase.sol";
 import { NestedSwapHandler } from "./IndexPoolsNestedHandlerSwaps.sol";
@@ -138,6 +139,9 @@ contract NestedHandler is NestedSwapHandler {
         if (limit == 0) return _skip(action);
         shares = _size(limit, shares, 10_000);
         address[] memory deferring = _subset(id, deferMask);
+        if (_hasShare(deferring)) {
+            return _refuseShareDeferred(action, actor, id, shares, deferring);
+        }
         uint256[] memory preview = pools.previewExit(id, shares);
         uint256[] memory held = _holdings(actor, id);
         NSnap memory before = _snap();
@@ -162,6 +166,28 @@ contract NestedHandler is NestedSwapHandler {
         } catch (bytes memory err) {
             _refused(action, err, false);
         }
+    }
+
+    function _hasShare(address[] memory list) internal view returns (bool) {
+        for (uint256 i; i < list.length; i++) {
+            if (pools.idOf(list[i]) != 0) return true;
+        }
+        return false;
+    }
+
+    /// Deferring an inner share is refused, whatever else the exit would do.
+    function _refuseShareDeferred(
+        uint256 action,
+        address actor,
+        uint256 id,
+        uint256 shares,
+        address[] memory deferring
+    ) internal {
+        uint256[] memory minOut = new uint256[](poolTokens[id].length);
+        vm.prank(actor);
+        vm.expectRevert(IndexPoolsState.ShareDeferred.selector);
+        pools.exit(id, shares, minOut, deferring, FAR);
+        _skip(action);
     }
 
     function _bookDeferred(uint256 id, address[] memory deferring, uint256[] memory preview)

@@ -24,12 +24,12 @@ contract IndexPoolsNestedCapsTest is IndexPoolsNestedWorld {
         // Depth-2: pool holding S_A reverts ShareAsToken.
         address[] memory depth2 = _pairSorted(pools.pool(idA).share, plain);
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0));
 
         // shareImplementation stays refused.
         address[] memory implPair = _pairSorted(pools.shareImplementation(), plain);
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("Impl", "IMP", implPair, _equal(2), FEE, address(0), 0);
+        pools.create("Impl", "IMP", implPair, _equal(2), FEE, address(0));
     }
 
     /// Rule 1 & Rule 5: outer pool A created BEFORE inner pool B starts; views work while
@@ -94,7 +94,7 @@ contract IndexPoolsNestedCapsTest is IndexPoolsNestedWorld {
         address[] memory overPair =
             _pairSorted(pools.pool(idB1).share, pools.pool(idB2Over).share);
         vm.expectRevert(IndexPoolsState.TooManyFeeTokens.selector);
-        pools.create("Over17", "O17", overPair, _equal(2), FEE, address(0), 0);
+        pools.create("Over17", "O17", overPair, _equal(2), FEE, address(0));
     }
 
     /// Rule 2: `MAX_INNER_TOKENS = 16` exact edge succeeds; summing to 17 reverts
@@ -119,7 +119,7 @@ contract IndexPoolsNestedCapsTest is IndexPoolsNestedWorld {
             pools.pool(idB1).share, pools.pool(idB2).share, pools.pool(idB4).share
         );
         vm.expectRevert(IndexPoolsState.TooManyFeeTokens.selector);
-        pools.create("Inner17", "I17", overTriple, _weights3(), FEE, address(0), 0);
+        pools.create("Inner17", "I17", overTriple, _weights3(), FEE, address(0));
     }
 
     /// Rule 2: `feeTokens` puts own tokens at `0..count-1` then distinct extra inner tokens;

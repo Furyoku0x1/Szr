@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexPoolsAux } from "../src/index/pools/IndexPoolsAux.sol";
 import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
@@ -15,8 +16,6 @@ import {
 /// @notice What a hook may do from inside its own call (the lock is released), and the one
 /// thing it may not: start a step on a pool with another hook (`HookNested`).
 contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
-    uint32 internal constant GAS = 2_000_000;
-
     // ---------------------------------------------------------------- lock released
 
     function testHookCanSwapJoinExitDonateCollectFromInside() public {
@@ -29,7 +28,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
 
     function _actCase(uint256 kind, bool beforeSide) internal {
         PoolsHook hook = _newHook();
-        (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
+        (uint256 id, address[] memory list) = _fresh(address(hook));
         IndexShare share = _share(id);
         share.transfer(address(hook), 1e23);
         bytes memory data = _actData(kind, id, list, address(hook));
@@ -86,8 +85,8 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
     function _otherHookCase(bool beforeSide) internal {
         PoolsHook mine = _newHook();
         PoolsHook other = _newHook();
-        (uint256 idMine, address[] memory list) = _fresh(address(mine), GAS, true);
-        (uint256 idOther, address[] memory otherList) = _fresh(address(other), GAS, true);
+        (uint256 idMine, address[] memory list) = _fresh(address(mine));
+        (uint256 idOther, address[] memory otherList) = _fresh(address(other));
         _fundAll(address(mine), otherList, 1e30);
         bytes memory data = abi.encodeCall(
             IndexPools.swap, (_one(idOther, otherList, 1e18), address(mine), FAR)
@@ -105,7 +104,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
 
     function testSameHookThroughAHelperContractReverts() public {
         PoolsHook hook = _newHook();
-        (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
+        (uint256 id, address[] memory list) = _fresh(address(hook));
         PoolsRelay relay = hook.relay();
         _fundAll(address(relay), list, 1e30);
         bytes memory data =
@@ -120,7 +119,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
 
     function testSameHookItselfMayStepItsOwnPoolWithoutHookCalls() public {
         PoolsHook hook = _newHook();
-        (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
+        (uint256 id, address[] memory list) = _fresh(address(hook));
         bytes memory data =
             abi.encodeCall(IndexPools.swap, (_one(id, list, 1e18), address(hook), FAR));
         hook.setAct(data, "", false);
@@ -132,7 +131,7 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
 
     function testHooklessPoolWorksFromInsideAHook() public {
         PoolsHook hook = _newHook();
-        (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
+        (uint256 id, address[] memory list) = _fresh(address(hook));
         address[] memory plainList = _tokens(_same(18, 2));
         uint256 plain = _poolWithTokens(plainList, _equal(2), _units(1e6, 1e6), FEE);
         PoolsRelay relay = hook.relay();
@@ -154,8 +153,8 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
     function testMixedListWithAHookedPoolRevertsAsAWholeInsideAHook() public {
         PoolsHook hook = _newHook();
         PoolsHook other = _newHook();
-        (uint256 id, address[] memory list) = _fresh(address(hook), GAS, true);
-        (uint256 idOther, address[] memory otherList) = _fresh(address(other), GAS, true);
+        (uint256 id, address[] memory list) = _fresh(address(hook));
+        (uint256 idOther, address[] memory otherList) = _fresh(address(other));
         address[] memory plainList = _tokens(_same(18, 2));
         uint256 plain = _poolWithTokens(plainList, _equal(2), _units(1e6, 1e6), FEE);
         _fundAll(address(hook), otherList, 1e30);
@@ -174,23 +173,23 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
     // ---------------------------------------------------------------- inHook is cleared
 
     function testInHookClearedAfterHooksThatSucceedRevertBurnOrBlock() public {
-        _clearedCase(PoolsHook.Mode.Record, true, true);
-        _clearedCase(PoolsHook.Mode.Revert, false, true);
-        _clearedCase(PoolsHook.Mode.Burn, false, true);
-        _clearedCase(PoolsHook.Mode.Other, false, true);
-        _clearedCase(PoolsHook.Mode.Block, true, false);
+        _clearedCase(PoolsHook.Mode.Record, true, bytes4(0));
+        _clearedCase(PoolsHook.Mode.Revert, false, bytes4(keccak256("Error(string)")));
+        _clearedCase(PoolsHook.Mode.Burn, false, bytes4(0));
+        _clearedCase(PoolsHook.Mode.Other, false, PoolsHook.Other.selector);
+        _clearedCase(PoolsHook.Mode.Block, false, IIndexPoolsHook.Blocked.selector);
     }
 
     /// First swap on a pool with a misbehaving hook, then a swap on a pool with another hook,
     /// in one transaction: the second must not find a hook call still running.
-    function _clearedCase(PoolsHook.Mode mode, bool approved, bool firstShouldPass) internal {
+    function _clearedCase(PoolsHook.Mode mode, bool firstShouldPass, bytes4 wantSelector)
+        internal
+    {
         PoolsHook first = _newHook();
         PoolsHook second = _newHook();
         first.setMode(mode);
-        (uint256 idFirst, address[] memory listFirst) =
-            _fresh(address(first), gasSmall, approved);
-        (uint256 idSecond, address[] memory listSecond) =
-            _fresh(address(second), gasSmall, false);
+        (uint256 idFirst, address[] memory listFirst) = _fresh(address(first));
+        (uint256 idSecond, address[] memory listSecond) = _fresh(address(second));
         PoolsDriver driver = new PoolsDriver(pools);
         _fundAll(address(driver), listFirst, 1e30);
         _fundAll(address(driver), listSecond, 1e30);
@@ -198,9 +197,9 @@ contract IndexPoolsHookNestedTest is IndexPoolsHooksBase {
             driver.swapThen(_one(idFirst, listFirst, 1e18), _one(idSecond, listSecond, 1e18));
         assertEq(firstOk, firstShouldPass, "first swap result");
         if (!firstShouldPass) {
-            assertEq(
-                _selector(err), IndexPoolsState.HookBlocked.selector, "blocked, not nested"
-            );
+            if (wantSelector != bytes4(0)) {
+                assertEq(_selector(err), wantSelector, "expected error, not nested");
+            }
         }
         assertEq(second.beforeCount(), 1, "the second swap ran its before");
         assertEq(second.afterCount(), 1, "the second swap ran its after");

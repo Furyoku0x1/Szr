@@ -50,7 +50,7 @@ contract IndexPoolsSplitTest is IndexPoolsWorld {
         vm.prank(alice);
         _assertRevertExact(
             address(pools),
-            abi.encodeCall(IndexPoolsAux.setOpenHooks, (true)),
+            abi.encodeCall(IndexPoolsAux.setHookApproved, (alice, true)),
             IndexPoolsState.NotManager.selector
         );
         _assertRevertExact(
@@ -231,30 +231,28 @@ contract IndexPoolsSplitTest is IndexPoolsWorld {
         view
         returns (bytes[] memory calls)
     {
-        calls = new bytes[](21);
+        calls = new bytes[](20);
         calls[0] = abi.encodeCall(IndexPoolsAux._auxConfig, ());
-        calls[1] = abi.encodeCall(IndexPoolsAux.setHookApproved, (alice, 100_000));
-        calls[2] = abi.encodeCall(IndexPoolsAux.setOpenHooks, (true));
-        calls[3] = abi.encodeCall(
-            IndexPoolsAux.create, ("Index", "IDX", list, w, FEE, address(0), 0)
-        );
-        calls[4] = abi.encodeCall(IndexPoolsAux.start, (1, amounts, 1e24, FAR));
-        calls[5] = abi.encodeCall(IndexPoolsAux.join, (1, 1e18, _maxes(2), FAR));
-        calls[6] = abi.encodeCall(IndexPoolsAux.exit, (1, 1e18, _zeros(2), _none(), FAR));
-        calls[7] = abi.encodeWithSignature("claim(address)", list[0]);
-        calls[8] = abi.encodeWithSignature("claim(address,address)", list[0], alice);
-        calls[9] = abi.encodeCall(IndexPoolsAux.payProtocol, (list[0]));
-        calls[10] = abi.encodeCall(IndexPoolsAux.donate, (1, list[0], 1e18));
-        calls[11] = abi.encodeCall(IndexPoolsAux.collect, (1, list));
-        calls[12] = abi.encodeCall(IndexPoolsAux.pool, (1));
-        calls[13] = abi.encodeCall(IndexPoolsAux.tokens, (1));
-        calls[14] = abi.encodeCall(IndexPoolsAux.weights, (1));
-        calls[15] = abi.encodeCall(IndexPoolsAux.balances, (1));
-        calls[16] = abi.encodeCall(IndexPoolsAux.unreleased, (1, list[0]));
-        calls[17] = abi.encodeCall(IndexPoolsAux.previewJoin, (1, 1e18));
-        calls[18] = abi.encodeCall(IndexPoolsAux.previewExit, (1, 1e18));
-        calls[19] = abi.encodeCall(IndexPoolsAux.feesPerShare, (1, list[0]));
-        calls[20] = abi.encodeCall(IndexPoolsAux.earned, (1, alice));
+        calls[1] = abi.encodeCall(IndexPoolsAux.setHookApproved, (alice, true));
+        calls[2] =
+            abi.encodeCall(IndexPoolsAux.create, ("Index", "IDX", list, w, FEE, address(0)));
+        calls[3] = abi.encodeCall(IndexPoolsAux.start, (1, amounts, 1e24, FAR));
+        calls[4] = abi.encodeCall(IndexPoolsAux.join, (1, 1e18, _maxes(2), FAR));
+        calls[5] = abi.encodeCall(IndexPoolsAux.exit, (1, 1e18, _zeros(2), _none(), FAR));
+        calls[6] = abi.encodeWithSignature("claim(address)", list[0]);
+        calls[7] = abi.encodeWithSignature("claim(address,address)", list[0], alice);
+        calls[8] = abi.encodeCall(IndexPoolsAux.payProtocol, (list[0]));
+        calls[9] = abi.encodeCall(IndexPoolsAux.donate, (1, list[0], 1e18));
+        calls[10] = abi.encodeCall(IndexPoolsAux.collect, (1, list));
+        calls[11] = abi.encodeCall(IndexPoolsAux.pool, (1));
+        calls[12] = abi.encodeCall(IndexPoolsAux.tokens, (1));
+        calls[13] = abi.encodeCall(IndexPoolsAux.weights, (1));
+        calls[14] = abi.encodeCall(IndexPoolsAux.balances, (1));
+        calls[15] = abi.encodeCall(IndexPoolsAux.unreleased, (1, list[0]));
+        calls[16] = abi.encodeCall(IndexPoolsAux.previewJoin, (1, 1e18));
+        calls[17] = abi.encodeCall(IndexPoolsAux.previewExit, (1, 1e18));
+        calls[18] = abi.encodeCall(IndexPoolsAux.feesPerShare, (1, list[0]));
+        calls[19] = abi.encodeCall(IndexPoolsAux.earned, (1, alice));
     }
 
     function _assertRevertExact(address target, bytes memory data, bytes4 selector) internal {

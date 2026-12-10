@@ -193,8 +193,8 @@ contract CustodianHandler is Test {
     /// return, a swap, the rest; 5: the taker's own units into Morpho, a swap, the return to
     /// v4; 6: taken from Morpho, a swap, then v4 moves units into Morpho; 7: a swap, then
     /// v4 moves units into Morpho; 8: a Morpho flash loan, with a swap when `amount` is
-    /// even; 9: the inner shares through a join and deferred exit of the outer pool and
-    /// `claim` to v4, with an inner swap when `amount` is even.
+    /// even; 9: the inner shares through a join and exit of the outer pool and back to v4,
+    /// with an inner swap when `amount` is even.
     function _plan(bool outer, uint256 mode, address share, uint256 amount)
         internal
         view
@@ -278,21 +278,20 @@ contract CustodianHandler is Test {
     }
 
     /// Takes `amount` of S_B from v4, joins the outer pool with it, optionally swaps on the
-    /// inner pool, exits deferring S_B and claims it to v4, then sends v4 what the join did
-    /// not take. v4 ends short only by the join's rounding, which stays in the outer pool.
+    /// inner pool, exits (S_B cannot be deferred: `ShareDeferred`) and sends v4 what the join
+    /// did not take plus what the exit paid. v4 ends short only by rounding, which stays in
+    /// the outer pool.
     function _poolsMovePlan(uint256 amount) internal view returns (Call[] memory, bool, bool) {
         (uint256 s, uint256 pulled) = _joinSize(amount);
         if (s == 0) return (new Call[](0), false, false);
         bool swapped = amount % 2 == 0;
-        Call[] memory calls = new Call[](swapped ? 6 : 5);
+        Call[] memory calls = new Call[](swapped ? 5 : 4);
         uint256 at;
         calls[at++] = _takeFrom(v4, sB, amount);
         calls[at++] = _joinCall(s);
         if (swapped) calls[at++] = _tinySwap(idB);
         calls[at++] = _exitCall(s);
-        calls[at++] =
-            Call(address(pools), abi.encodeWithSignature("claim(address,address)", sB, v4));
-        calls[at++] = _to(sB, v4, amount - pulled);
+        calls[at++] = _to(sB, v4, amount - pulled + _exitOut(s, pulled));
         return (_unlocked(calls), swapped, false);
     }
 
@@ -311,9 +310,16 @@ contract CustodianHandler is Test {
             Call(address(pools), abi.encodeCall(pools.join, (idA, s, maxIn, type(uint256).max)));
     }
 
+    /// The S_B an exit of `s` outer shares pays right after a join of `s` that took `pulled`.
+    function _exitOut(uint256 s, uint256 pulled) internal view returns (uint256) {
+        uint256 shareIndex = pools.tokens(idA)[0] == sB ? 0 : 1;
+        uint256 stored = pools.balances(idA)[shareIndex];
+        uint256 supply = pools.totalSupply(idA);
+        return (stored + pulled) * s / (supply + s);
+    }
+
     function _exitCall(uint256 s) internal view returns (Call memory) {
-        address[] memory deferring = new address[](1);
-        deferring[0] = sB;
+        address[] memory deferring = new address[](0);
         uint256[] memory minOut = new uint256[](2);
         return Call(
             address(pools),

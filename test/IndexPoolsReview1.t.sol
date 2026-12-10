@@ -196,10 +196,10 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address[] memory pair = _sortedPair(share, other);
 
         // Rule 1: depth-1 share (plain inner pool) is legal; depth-2 reverts ShareAsToken.
-        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0));
         address[] memory depth2 = _sortedPair(pools.pool(outer).share, other);
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0));
     }
 
     function testCreateRefusesUnstartedPoolShareAsToken() public {
@@ -210,10 +210,10 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address[] memory pair = _sortedPair(share, other);
 
         // Rule 1: unstarted depth-0 inner pool is legal; depth-2 reverts ShareAsToken.
-        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0), 0);
+        uint256 outer = pools.create("Nested", "NST", pair, _equal(2), FEE, address(0));
         address[] memory depth2 = _sortedPair(pools.pool(outer).share, other);
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0));
     }
 
     function testCreateRefusesTwoPoolSharesAsTokens() public {
@@ -223,10 +223,10 @@ contract IndexPoolsReview1Test is IndexPoolsWorld {
         address[] memory pair = _sortedPair(pools.pool(first).share, pools.pool(second).share);
 
         // Rule 1: holding two plain pool shares is legal; depth-2 reverts ShareAsToken.
-        uint256 outer = pools.create("Meta", "MTA", pair, _equal(2), FEE, address(0), 0);
+        uint256 outer = pools.create("Meta", "MTA", pair, _equal(2), FEE, address(0));
         address[] memory depth2 = _sortedPair(pools.pool(outer).share, pools.pool(first).share);
         vm.expectRevert(IndexPoolsState.ShareAsToken.selector);
-        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0), 0);
+        pools.create("Depth2", "D2", depth2, _equal(2), FEE, address(0));
     }
 
     // ---------------------------------------------------------------- 5. quoteSwap unstarted

@@ -334,9 +334,7 @@ contract IndexPoolsReview2Test is IndexPoolsWorld {
         plainList[0] = ctx.toks[1];
         plainList[1] = ctx.toks[2];
 
-        ctx.idHooked = _create(
-            hookedList, _equal(2), FEE, address(ctx.hook), uint32(pools.MAX_HOOK_GAS())
-        );
+        ctx.idHooked = _create(hookedList, _equal(2), FEE, address(ctx.hook), 0);
         ctx.idPlain = _create(plainList, _weights(6e17, 4e17), FEE, address(0), 0);
 
         _start(ctx.idHooked, _units(1_000_000, 1_000_000), 1e24);

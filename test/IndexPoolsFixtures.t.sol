@@ -138,7 +138,7 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         }
         list = _sort(list);
         vm.prank(who[creator]);
-        id = pools.create("Index", "IDX", list, weights, fee, address(0), 0);
+        id = pools.create("Index", "IDX", list, weights, fee, address(0));
         address share = pools.pool(id).share;
         toks.push(share);
         tokNo[share] = toks.length - 1;

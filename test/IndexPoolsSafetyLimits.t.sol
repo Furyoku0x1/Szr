@@ -178,13 +178,13 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
     function testTokenCountBounds() public {
         address[] memory nine = _tokens(_same(18, 9));
         vm.expectRevert(IndexPoolsState.InvalidTokenCount.selector);
-        pools.create("N", "N", nine, _even(9), FEE, address(0), 0);
+        pools.create("N", "N", nine, _even(9), FEE, address(0));
         address[] memory one = new address[](1);
         one[0] = nine[0];
         uint256[] memory whole = new uint256[](1);
         whole[0] = 1e18;
         vm.expectRevert(IndexPoolsState.InvalidTokenCount.selector);
-        pools.create("N", "N", one, whole, FEE, address(0), 0);
+        pools.create("N", "N", one, whole, FEE, address(0));
     }
 
     /// Eight tokens: every ordered pair trades, the books stay solvent, and a round trip
@@ -246,7 +246,7 @@ contract IndexPoolsSafetyLimitsTest is IndexPoolsSwapsKit {
     function testWeightBelowOnePercentIsRefused() public {
         address[] memory two = _tokens(_pair(18, 18));
         vm.expectRevert(IndexPoolsState.WeightTooLow.selector);
-        pools.create("W", "W", two, _weights(1e16 - 1, 99e16 + 1), FEE, address(0), 0);
+        pools.create("W", "W", two, _weights(1e16 - 1, 99e16 + 1), FEE, address(0));
     }
 
     /// A 1% token trades against a 99% one and neither side's value per share falls by more

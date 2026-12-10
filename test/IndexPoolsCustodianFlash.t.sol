@@ -173,25 +173,19 @@ contract IndexPoolsCustodianFlashTest is IndexPoolsCustodianWorld {
         sA = _shareOf(idA);
     }
 
-    // (f) the poolsMove bypass through an attacker's outer pool, then `claim` to the custodian
+    // (f) the poolsMove bypass through an attacker's outer pool (join, exit deferring S_B,
+    // `claim` to the custodian) is closed at the exit: an inner share cannot be deferred.
     function testPoolsMoveBypassReverts() public {
-        (uint256 idO, address dummy) = _attackerOuter();
-        Call[] memory calls = new Call[](5);
+        (uint256 idO,) = _attackerOuter();
+        Call[] memory calls = new Call[](3);
         calls[0] = _take(sB, address(actor), 1e21);
         calls[1] = _c(address(pools), abi.encodeCall(pools.join, (idO, 1e24, _maxes(2), FAR)));
-        calls[2] = _swapB();
         address[] memory deferring = _one(sB);
-        calls[3] = _c(
+        calls[2] = _c(
             address(pools), abi.encodeCall(pools.exit, (idO, 1e24, _zeros(2), deferring, FAR))
         );
-        calls[4] = _c(
-            address(pools), abi.encodeWithSignature("claim(address,address)", sB, address(v4))
-        );
-        _expectFlashed(_unlock(calls));
-        // Without the inner swap the same route returns the shares.
-        calls[2] = _c(dummy, abi.encodeCall(ERC20.approve, (address(pools), 0)));
+        vm.expectRevert(IndexPoolsState.ShareDeferred.selector);
         actor.run(_unlock(calls));
-        assertEq(pools.deferred(address(actor), sB), 0);
     }
 
     function testSwapOutputToCustodianReverts() public {
@@ -221,9 +215,7 @@ contract IndexPoolsCustodianFlashTest is IndexPoolsCustodianWorld {
             _list(
                 _c(
                     address(pools),
-                    abi.encodeCall(
-                        pools.create, ("O", "O", listO, _equal(2), FEE, address(0), 0)
-                    )
+                    abi.encodeCall(pools.create, ("O", "O", listO, _equal(2), FEE, address(0)))
                 ),
                 _c(address(pools), abi.encodeCall(pools.start, (idO, amounts, 1e24, FAR)))
             )

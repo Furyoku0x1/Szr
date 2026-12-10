@@ -52,20 +52,12 @@ contract IndexPoolsAux is IndexPoolsState {
         return (_liquidity, _protocol, _custodianList());
     }
 
-    /// @notice `gas` of zero removes the approval. Pools already created keep their hook.
-    function setHookApproved(address hook, uint32 gas) external onlyDelegateCall {
+    /// @notice Approves or revokes a hook for new pools. Pools already created keep their hook.
+    function setHookApproved(address hook, bool approved) external onlyDelegateCall {
         _onlyManager();
         if (hook == address(0)) revert ZeroAddress();
-        if (gas > _MAX_HOOK_GAS) revert InvalidHookGas();
-        _approvedHookGas[hook] = gas;
-        emit HookApproved(hook, gas);
-    }
-
-    /// @notice On: a creator may attach any hook. It can be turned back off.
-    function setOpenHooks(bool open) external onlyDelegateCall {
-        _onlyManager();
-        _openHooks = open;
-        emit OpenHooksSet(open);
+        _approvedHooks[hook] = approved;
+        emit HookApproved(hook, approved);
     }
 
     /// @notice Creates a pool with the caller as its creator and deploys its share clone.
@@ -75,8 +67,7 @@ contract IndexPoolsAux is IndexPoolsState {
         address[] calldata tokens_,
         uint256[] calldata weights_,
         uint256 swapFee,
-        address hook,
-        uint32 hookGas
+        address hook
     ) external onlyDelegateCall nonReentrant returns (uint256 id) {
         if (tokens_.length < _MIN_TOKENS) revert InvalidTokenCount();
         if (tokens_.length > _MAX_TOKENS) revert InvalidTokenCount();
@@ -84,9 +75,9 @@ contract IndexPoolsAux is IndexPoolsState {
         if (swapFee < _MIN_SWAP_FEE) revert InvalidSwapFee();
         if (swapFee > _MAX_SWAP_FEE) revert InvalidSwapFee();
         id = ++_poolCount;
-        bool approved = _initPool(id, tokens_, weights_, swapFee, hook, hookGas);
+        _initPool(id, tokens_, weights_, swapFee, hook);
         address share = _deployShare(id, name, symbol);
-        emit PoolCreated(id, share, msg.sender, hook, approved);
+        emit PoolCreated(id, share, msg.sender, hook);
     }
 
     /// @notice The first deposit, by the creator, who chooses the share count.
@@ -386,8 +377,6 @@ contract IndexPoolsAux is IndexPoolsState {
         info = PoolInfo({
             creator: p.creator,
             hook: p.hook,
-            hookGas: p.hookGas,
-            hookApproved: flags & FLAG_APPROVED != 0,
             callsBefore: flags & FLAG_BEFORE != 0,
             callsAfter: flags & FLAG_AFTER != 0,
             swapFee: p.swapFee,
@@ -539,17 +528,13 @@ contract IndexPoolsAux is IndexPoolsState {
         address[] calldata tokens_,
         uint256[] calldata weights_,
         uint256 swapFee,
-        address hook,
-        uint32 hookGas
-    ) internal returns (bool approved) {
-        uint32 gas;
-        uint8 hookFlags;
-        (gas, approved, hookFlags) = _resolveHook(hook, hookGas);
+        address hook
+    ) internal {
+        uint8 hookFlags = _resolveHook(hook);
         Pool storage p = pools[id];
         _addTokens(id, p, tokens_, weights_);
         p.hook = hook;
         p.swapFee = uint64(swapFee);
-        p.hookGas = uint24(gas);
         p.flags = uint8(tokens_.length) | hookFlags;
         p.creator = msg.sender;
     }
@@ -568,31 +553,19 @@ contract IndexPoolsAux is IndexPoolsState {
         if (msg.sender != _liquidity.manager()) revert NotManager();
     }
 
-    function _resolveHook(address hook, uint32 hookGas)
-        internal
-        view
-        returns (uint32 gas, bool approved, uint8 hookFlags)
-    {
-        if (hook == address(0)) return (0, false, 0);
-        gas = _approvedHookGas[hook];
-        approved = gas != 0;
-        if (!approved) {
-            if (!_openHooks) revert HookNotApproved();
-            gas = hookGas;
-        }
-        if (gas == 0) revert InvalidHookGas();
-        if (gas > _MAX_HOOK_GAS) revert InvalidHookGas();
+    function _resolveHook(address hook) internal view returns (uint8 hookFlags) {
+        if (hook == address(0)) return 0;
+        if (!_approvedHooks[hook]) revert HookNotApproved();
         uint256 mode;
         bytes4 selector = IIndexHookCalls.indexHookCalls.selector;
-        // Any missing, failing, over-gas or non-word answer keeps both calls, so a
-        // misbehaving hook can neither block creation nor skip a call by accident.
+        // Missing or non-word answer keeps both calls, so hooks that omit `indexHookCalls()`
+        // still receive both `beforeSwap` and `afterSwap`.
         assembly ("memory-safe") {
             mstore(0, selector)
-            if staticcall(_CALLS_GAS, hook, 0, 4, 0, 32) {
+            if staticcall(gas(), hook, 0, 4, 0, 32) {
                 if eq(returndatasize(), 32) { mode := mload(0) }
             }
         }
-        if (approved) hookFlags |= FLAG_APPROVED;
         if (mode != 2) hookFlags |= FLAG_BEFORE;
         if (mode != 1) hookFlags |= FLAG_AFTER;
     }
@@ -895,8 +868,12 @@ contract IndexPoolsAux is IndexPoolsState {
         view
         returns (uint256 mask)
     {
-        for (uint256 index; index < deferring.length; index++) {
-            mask |= 1 << _index(id, p, deferring[index]);
+        uint256 innerMask = p.innerMask;
+        for (uint256 i; i < deferring.length; i++) {
+            uint256 index = _index(id, p, deferring[i]);
+            // Deferred shares of an inner pool would sit here earning its fees for no one.
+            if (innerMask & (1 << index) != 0) revert ShareDeferred();
+            mask |= 1 << index;
         }
     }
 

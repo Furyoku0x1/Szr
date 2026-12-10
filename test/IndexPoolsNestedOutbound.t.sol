@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
+import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IndexPoolsNestedWorld } from "./utils/IndexPoolsNestedWorld.sol";
@@ -47,48 +48,17 @@ contract IndexPoolsNestedOutboundTest is IndexPoolsNestedWorld {
         assertGt(pools.earned(idB, bob)[0], bobPriorB, "bob earns future B fees");
     }
 
-    /// Rule 4 & Rule 7: deferred `exit` of `S_B` followed by both `claim(token)` and
-    /// `claim(token, recipient)` pays out `S_B` carrying zero past B fees (including fees accrued
-    /// while deferred).
-    function testDeferredExitAndBothClaimFormsCarryNoPastFees() public {
-        (uint256 idB, uint256 idA, address shareB,) = _nestedPair(100_000, 2e23, 2e23);
-        address[] memory bToks = pools.tokens(idB);
-
+    /// Deferring `S_B` on an exit of A is refused (`ShareDeferred`): deferred inner shares
+    /// would sit in the contract earning B's fees for no one. The claim forms this test used
+    /// to cover can no longer receive shares.
+    function testDeferredExitOfInnerShareReverts() public {
+        (, uint256 idA, address shareB,) = _nestedPair(100_000, 2e23, 2e23);
         _share(idA).transfer(alice, 2e23);
-        _share(idA).transfer(bob, 2e23);
-        // Carol already holds S_B before receiving bob's claimed S_B.
-        IndexShare(shareB).transfer(carol, 5e22);
-
-        _swapSingle(idB, bToks[0], bToks[1], 10_000e18, true);
-
         address[] memory deferList = new address[](1);
         deferList[0] = shareB;
         vm.prank(alice);
+        vm.expectRevert(IndexPoolsState.ShareDeferred.selector);
         pools.exit(idA, 2e23, _zeros(2), deferList, FAR);
-        vm.prank(bob);
-        pools.exit(idA, 2e23, _zeros(2), deferList, FAR);
-
-        // Accrue MORE B fees while S_B sits deferred (Rule 7 unowned remainder).
-        _swapSingle(idB, bToks[0], bToks[1], 10_000e18, true);
-        uint256 carolPriorB = pools.earned(idB, carol)[0];
-        assertGt(carolPriorB, 0);
-
-        // Form 1: `claim(shareB)` to msg.sender (alice, fresh B holder).
-        vm.prank(alice);
-        uint256 claimedAlice = pools.claim(shareB);
-        assertGt(claimedAlice, 0);
-        assertEq(IndexShare(shareB).balanceOf(alice), claimedAlice);
-        assertEq(pools.earned(idB, alice)[0], 0, "claim(token) carries no past B fees");
-
-        // Form 2: `claim(shareB, carol)` to existing B holder carol.
-        vm.prank(bob);
-        uint256 claimedCarol = pools.claim(shareB, carol);
-        assertGt(claimedCarol, 0);
-        assertEq(IndexShare(shareB).balanceOf(carol), 5e22 + claimedCarol);
-        assertEq(
-            pools.earned(idB, carol)[0], carolPriorB, "claim(token, to) adds no past B fees"
-        );
-        assertEq(pools.earned(idB, address(pools))[0], 0, "singleton holderFees stay zero");
     }
 
     /// Rule 4: `collect(A, [S_B])` paying swap fees earned in `S_B` carries no past B fees.

@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
+import { IIndexPoolsHook } from "../src/interfaces/IIndexPoolsHook.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/pools/IndexShare.sol";
@@ -358,9 +359,9 @@ contract IndexPoolsNestedReview1Test is IndexPoolsNestedWorld {
         pools.start(idA, amts, 1e24, FAR);
 
         // Sanity: valid recipient reaches the blocking hook on both B and A.
-        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
+        vm.expectRevert(IIndexPoolsHook.Blocked.selector);
         pools.swap(_singleStep(idB, bToks[0], bToks[1], 1e18, true), alice, FAR);
-        vm.expectRevert(IndexPoolsState.HookBlocked.selector);
+        vm.expectRevert(IIndexPoolsHook.Blocked.selector);
         pools.swap(_singleStep(idA, plain, shareB, 1e18, true), alice, FAR);
 
         // Plain output to address(0): InvalidRecipient before hook runs.

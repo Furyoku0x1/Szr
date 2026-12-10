@@ -458,7 +458,7 @@ contract IndexPoolsNestedGasTest is IndexPoolsNestedWorld {
         used[1] = _measureCold(
             actor,
             address(pools),
-            abi.encodeCall(pools.exit, (idA, 1e20, _zeros(own.length), own, FAR))
+            abi.encodeCall(pools.exit, (idA, 1e20, _zeros(own.length), _plainOf(own), FAR))
         );
         vm.revertToState(snap);
         used[2] =
@@ -493,34 +493,50 @@ contract IndexPoolsNestedGasTest is IndexPoolsNestedWorld {
         used[7] = _measureCold(
             actor, address(pools), abi.encodeCall(pools.collect, (idA, _slice(fees, 8, 8)))
         );
+        // Inner shares cannot be deferred (`ShareDeferred`): defer the plain tokens only.
+        address[] memory plain = _plainOf(own);
         used[8] = _measureCold(
             actor,
             address(pools),
-            abi.encodeCall(pools.exit, (idA, 1e20, _zeros(own.length), own, FAR))
+            abi.encodeCall(pools.exit, (idA, 1e20, _zeros(own.length), plain, FAR))
         );
-        assertGt(pools.deferred(actor, firstInnerShare), 0, "deferred inner share must be > 0");
+        // Shape Y has no plain token, so its claim row claims nothing.
+        address claimed = plain.length == 0 ? firstInnerShare : plain[0];
+        if (plain.length != 0) assertGt(pools.deferred(actor, claimed), 0, "deferred > 0");
         used[9] = _measureCold(
-            actor, address(pools), abi.encodeWithSignature("claim(address)", firstInnerShare)
+            actor, address(pools), abi.encodeWithSignature("claim(address)", claimed)
         );
-        assertEq(
-            pools.deferred(actor, firstInnerShare), 0, "claim cleared deferred inner share"
-        );
+        assertEq(pools.deferred(actor, claimed), 0, "claim cleared the deferred token");
         vm.revertToState(snap);
+    }
+
+    function _plainOf(address[] memory own) internal view returns (address[] memory plain) {
+        uint256 n;
+        for (uint256 i; i < own.length; i++) {
+            if (pools.idOf(own[i]) == 0) n++;
+        }
+        plain = new address[](n);
+        n = 0;
+        for (uint256 i; i < own.length; i++) {
+            if (pools.idOf(own[i]) != 0) continue;
+            plain[n] = own[i];
+            n++;
+        }
     }
 
     function _printCold(string memory title, uint256[COLD_ROWS] memory used, bool amsterdam)
         internal
     {
         coldLabels[0] = "single: exit all paid";
-        coldLabels[1] = "single: exit all deferred";
+        coldLabels[1] = "single: exit deferring every plain token";
         coldLabels[2] = "single: collect all 16";
         coldLabels[3] = "single: join by fresh joiner";
         coldLabels[4] = "single: first transfer of outer share to fresh receiver";
         coldLabels[5] = "split: collect(id, [])";
         coldLabels[6] = "split: collect first 8";
         coldLabels[7] = "split: collect last 8";
-        coldLabels[8] = "split: exit all deferred";
-        coldLabels[9] = "split: claim of one inner share";
+        coldLabels[8] = "split: exit deferring every plain token";
+        coldLabels[9] = "split: claim of one plain token (Y: none deferred)";
         console.log(title);
         for (uint256 i; i < COLD_ROWS; i++) {
             console.log(string.concat("  ", coldLabels[i], ": ", vm.toString(used[i])));
