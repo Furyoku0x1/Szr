@@ -8,6 +8,7 @@ import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/pools/IndexShare.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { IIndexPools } from "./utils/IndexPoolsWorld.sol";
+import { IVenuePools, TestVenueAdapter } from "./utils/TestVenueAdapter.sol";
 import {
     Call,
     CustodianActor,
@@ -16,8 +17,9 @@ import {
     MockV4Custodian
 } from "./IndexPoolsCustodianKit.t.sol";
 
-/// @notice Drives an inner pool B and an outer pool A = [S_B, plain] with two custodians, a
-/// collector, give-backs and take-and-return sequences. Checks C2 and C3 of
+/// @notice Drives an inner pool B and an outer pool A = [S_B, plain] with two venues under a
+/// test adapter (revoked and approved again at random), collection, `toProtocol` and
+/// take-and-return sequences. Checks C2 and C3 of
 /// `index-custodians-v3.md` on every action (a failed check reverts, which fails the run).
 contract CustodianHandler is Test {
     IIndexPools internal pools;
@@ -35,20 +37,20 @@ contract CustodianHandler is Test {
     address[] internal people;
     address[] internal everyone;
 
-    mapping(address custodian => address) public ghostActive;
-    mapping(address custodian => uint256) internal proposedAt;
-    mapping(address custodian => bool) internal proposed;
+    TestVenueAdapter internal adapter;
+    bool public adapterApproved = true;
     mapping(address custodian => mapping(uint256 id => uint256[])) internal lastEarned;
     uint256 public flashes;
     uint256 public successes;
     uint256 public guarded;
-    uint256 public givenBack;
+    uint256 public sentToProtocol;
     uint256 public collectedFor;
 
     constructor(
         IIndexPools pools_,
         address v4_,
         address morpho_,
+        TestVenueAdapter adapter_,
         CustodianActor actor_,
         CustodianActor actor2_,
         uint256 idB_,
@@ -59,6 +61,7 @@ contract CustodianHandler is Test {
         pools = pools_;
         v4 = v4_;
         morpho = morpho_;
+        adapter = adapter_;
         actor = actor_;
         actor2 = actor2_;
         col = makeAddr("collector");
@@ -139,8 +142,8 @@ contract CustodianHandler is Test {
         IndexShare(share).transfer(to, amount);
         uint256[] memory f1 = pools.earned(id, from);
         uint256[] memory t1 = pools.earned(id, to);
-        bool custodial = pools.isCustodian(from);
-        if (pools.isCustodian(to)) custodial = true;
+        bool custodial = pools.isVenue(from);
+        if (pools.isVenue(to)) custodial = true;
         for (uint256 k; k < f0.length; k++) {
             if (custodial) {
                 assertEq(f1[k], f0[k], "C2 sender");
@@ -407,49 +410,53 @@ contract CustodianHandler is Test {
         assertGt(guarded, guardedBefore, "no guarded flash");
     }
 
-    /// C3: give-back takes exactly what it adds to the release.
-    function giveBack(uint256 seed) external {
-        address c = seed % 2 == 0 ? v4 : morpho;
-        uint256 id = (seed >> 8) % 2 == 0 ? idB : idA;
-        address[] memory fees = _feeTokens(id);
-        if (ghostActive[c] != address(0)) {
-            vm.expectRevert(IndexPoolsState.CollectorActive.selector);
-            pools.giveBack(id, c, fees);
-            return;
-        }
-        uint256[] memory e0 = pools.earned(id, c);
-        uint256[] memory u0 = _unreleased(id, fees);
-        pools.giveBack(id, c, fees);
-        uint256[] memory e1 = pools.earned(id, c);
-        uint256[] memory u1 = _unreleased(id, fees);
-        for (uint256 k; k < fees.length; k++) {
-            assertEq(e1[k], 0, "all given back");
-            assertEq(u1[k] - u0[k], e0[k] - e1[k], "C3 give-back conserves");
-        }
-        givenBack++;
-        _checkMonotone(c, id);
-    }
-
+    /// S2: an approved adapter is paid exactly the venue's earned; a revoked one is refused.
     function collectFor(uint256 seed) external {
         address c = seed % 2 == 0 ? v4 : morpho;
         uint256 id = (seed >> 8) % 2 == 0 ? idB : idA;
         address[] memory fees = _feeTokens(id);
-        if (ghostActive[c] == address(0)) {
-            vm.prank(col);
-            vm.expectRevert(IndexPoolsState.NotCollector.selector);
-            pools.collectFor(id, c, fees);
+        if (!adapterApproved) {
+            vm.expectRevert(IndexPoolsState.NotAdapter.selector);
+            adapter.collect(IVenuePools(address(pools)), id, c, fees, col);
             return;
         }
         uint256[] memory e0 = pools.earned(id, c);
         uint256[] memory before = _balances(fees, col);
-        vm.prank(col);
-        pools.collectFor(id, c, fees);
+        adapter.collect(IVenuePools(address(pools)), id, c, fees, col);
         uint256[] memory afterwards = _balances(fees, col);
         for (uint256 k; k < fees.length; k++) {
-            assertEq(afterwards[k] - before[k], e0[k], "collector paid exactly earned");
+            assertEq(afterwards[k] - before[k], e0[k], "adapter paid exactly earned");
         }
         collectedFor++;
         _checkMonotone(c, id);
+    }
+
+    /// S2: with the adapter revoked, a venue's earned moves to the protocol's owed balance and
+    /// nowhere else; while it is approved, `toProtocol` is refused.
+    function toProtocol(uint256 seed) external {
+        address c = seed % 2 == 0 ? v4 : morpho;
+        uint256 id = (seed >> 8) % 2 == 0 ? idB : idA;
+        address[] memory fees = _feeTokens(id);
+        if (adapterApproved) {
+            vm.expectRevert(IndexPoolsState.AdapterApproved.selector);
+            pools.toProtocol(id, c, fees);
+            return;
+        }
+        uint256[] memory e0 = pools.earned(id, c);
+        uint256[] memory owed0 = _owed(fees);
+        pools.toProtocol(id, c, fees);
+        uint256[] memory owed1 = _owed(fees);
+        for (uint256 k; k < fees.length; k++) {
+            assertEq(pools.earned(id, c)[k], 0, "all sent");
+            assertEq(owed1[k] - owed0[k], e0[k], "owed rose by exactly earned");
+        }
+        sentToProtocol++;
+        _checkMonotone(c, id);
+    }
+
+    function toggleAdapter() external {
+        adapterApproved = !adapterApproved;
+        pools.setAdapter(address(adapter), adapterApproved);
     }
 
     function collect(uint256 seed) external {
@@ -457,46 +464,43 @@ contract CustodianHandler is Test {
         uint256 id = (seed >> 8) % 2 == 0 ? idB : idA;
         address[] memory fees = _feeTokens(id);
         uint256[] memory due = pools.earned(id, who);
+        uint256[] memory held = _balances(fees, who);
+        uint256[] memory colHeld = _balances(fees, col);
         vm.prank(who);
         uint256[] memory paid = pools.collect(id, fees);
+        uint256[] memory heldAfter = _balances(fees, who);
+        uint256[] memory colAfter = _balances(fees, col);
         for (uint256 k; k < fees.length; k++) {
             assertEq(paid[k], due[k], "views equal collect");
+            // S1: an ordinary holder's earned is paid to itself, and to nobody else.
+            assertEq(heldAfter[k] - held[k], paid[k], "S1 paid to the holder");
+            assertEq(colAfter[k], colHeld[k], "S1 the adapter's sink got nothing");
         }
         _checkMonotone(address(0), 0);
     }
 
-    function propose(uint256 seed) external {
-        address c = seed % 2 == 0 ? v4 : morpho;
-        pools.proposeCollector(c, col);
-        proposed[c] = true;
-        proposedAt[c] = block.timestamp;
-    }
-
-    /// C4: activation succeeds only after the delay of a live proposal.
-    function activate(uint256 seed) external {
-        address c = seed % 2 == 0 ? v4 : morpho;
-        bool ready = proposed[c];
-        if (block.timestamp < proposedAt[c] + 7 days) ready = false;
-        if (!ready) {
-            vm.expectRevert(IndexPoolsState.CollectorNotReady.selector);
-            pools.activateCollector(c);
-            return;
+    /// S1: nobody, the approved adapter included, can collect for a holder that is not a
+    /// venue, whether or not the adapter is approved; its earned and the sink are unchanged.
+    function collectForNonVenue(uint256 seed) external {
+        address who = _nonVenue(seed);
+        uint256 id = (seed >> 8) % 2 == 0 ? idB : idA;
+        address[] memory fees = _feeTokens(id);
+        uint256[] memory e0 = pools.earned(id, who);
+        uint256[] memory sink0 = _balances(fees, col);
+        vm.expectRevert(IndexPoolsState.NotVenue.selector);
+        adapter.collect(IVenuePools(address(pools)), id, who, fees, col);
+        uint256[] memory e1 = pools.earned(id, who);
+        uint256[] memory sink1 = _balances(fees, col);
+        for (uint256 k; k < fees.length; k++) {
+            assertEq(e1[k], e0[k], "S1 non-venue earned moved");
+            assertEq(sink1[k], sink0[k], "S1 sink paid for a non-venue");
         }
-        pools.activateCollector(c);
-        proposed[c] = false;
-        ghostActive[c] = col;
     }
 
-    function cancel(uint256 seed) external {
-        address c = seed % 2 == 0 ? v4 : morpho;
-        pools.cancelCollector(c);
-        proposed[c] = false;
-    }
-
-    function revoke(uint256 seed) external {
-        address c = seed % 2 == 0 ? v4 : morpho;
-        pools.revokeCollector(c);
-        ghostActive[c] = address(0);
+    function _nonVenue(uint256 seed) internal view returns (address) {
+        uint256 k = seed % 4;
+        if (k < 2) return people[k];
+        return k == 2 ? address(actor) : address(this);
     }
 
     function warp(uint256 seed) external {
@@ -506,8 +510,8 @@ contract CustodianHandler is Test {
 
     // ---------------------------------------------------------------- checks and helpers
 
-    /// C3: outside its collector's `collectFor` and `giveBack`, a custodian's earned never
-    /// falls. `skipC` on `skipId` is the one the current action may lower.
+    /// C3: outside its adapter's `collectFor` and `toProtocol`, a venue's earned never falls.
+    /// `skipC` on `skipId` is the one the current action may lower.
     function _checkMonotone(address skipC, uint256 skipId) internal {
         _checkOne(v4, idB, skipC, skipId);
         _checkOne(v4, idA, skipC, skipId);
@@ -567,6 +571,13 @@ contract CustodianHandler is Test {
         }
     }
 
+    function _owed(address[] memory fees) internal view returns (uint256[] memory out) {
+        out = new uint256[](fees.length);
+        for (uint256 k; k < fees.length; k++) {
+            out[k] = pools.owed(fees[k]);
+        }
+    }
+
     function _balances(address[] memory fees, address who)
         internal
         view
@@ -579,9 +590,10 @@ contract CustodianHandler is Test {
     }
 }
 
-/// @notice Custodian invariant suite (spec `index-custodians-v3.md` C1-C4): solvency and
-/// no singleton earnings with custodians, a collector, give-backs and take-and-return
-/// sequences; the custodian set never changes and a collector is only what the delay allowed.
+/// @notice Venue invariant suite (specs `index-custodians-v3.md` C1-C4 and
+/// `index-venue-adapters.md` S1-S5): solvency and no singleton earnings with venues, an
+/// adapter that is revoked and approved again, and take-and-return sequences; venue status
+/// never ends and an adapter is approved exactly when the handler last left it so.
 contract IndexPoolsCustodianInvariantTest is IndexPoolsCustodianWorld {
     CustodianHandler internal handler;
     uint256 internal idB;
@@ -613,6 +625,7 @@ contract IndexPoolsCustodianInvariantTest is IndexPoolsCustodianWorld {
             pools,
             address(v4),
             address(morpho),
+            venueAdapter,
             actor,
             actor2,
             idB,
@@ -629,20 +642,18 @@ contract IndexPoolsCustodianInvariantTest is IndexPoolsCustodianWorld {
         toks[3] = sB;
         _holdersList();
         targetContract(address(handler));
-        bytes4[] memory selectors = new bytes4[](12);
+        bytes4[] memory selectors = new bytes4[](10);
         selectors[0] = CustodianHandler.swap.selector;
         selectors[1] = CustodianHandler.transfer.selector;
         selectors[2] = CustodianHandler.flash.selector;
-        selectors[3] = CustodianHandler.giveBack.selector;
-        selectors[4] = CustodianHandler.collectFor.selector;
-        selectors[5] = CustodianHandler.collect.selector;
-        selectors[6] = CustodianHandler.propose.selector;
-        selectors[7] = CustodianHandler.activate.selector;
-        selectors[8] = CustodianHandler.cancel.selector;
-        selectors[9] = CustodianHandler.revoke.selector;
-        selectors[10] = CustodianHandler.warp.selector;
+        selectors[3] = CustodianHandler.collectFor.selector;
+        selectors[4] = CustodianHandler.collect.selector;
+        selectors[5] = CustodianHandler.toProtocol.selector;
+        selectors[6] = CustodianHandler.toggleAdapter.selector;
+        selectors[7] = CustodianHandler.warp.selector;
         // Flash sequences are the point of the suite: twice the weight of any other action.
-        selectors[11] = CustodianHandler.flash.selector;
+        selectors[8] = CustodianHandler.flash.selector;
+        selectors[9] = CustodianHandler.collectForNonVenue.selector;
         targetSelector(FuzzSelector({ addr: address(handler), selectors: selectors }));
     }
 
@@ -701,17 +712,14 @@ contract IndexPoolsCustodianInvariantTest is IndexPoolsCustodianWorld {
         }
     }
 
-    /// C4: the custodian set is fixed and the active collector is only what the handler saw
-    /// activated after its delay, and not revoked since.
-    function invariant_custodiansAndCollectors() public view {
-        assertTrue(pools.isCustodian(address(v4)));
-        assertTrue(pools.isCustodian(address(morpho)));
-        assertFalse(pools.isCustodian(address(0)));
-        assertFalse(pools.isCustodian(alice));
-        assertFalse(pools.isCustodian(handler.col()));
-        (address a,,) = pools.collectorOf(address(v4));
-        assertEq(a, handler.ghostActive(address(v4)));
-        (a,,) = pools.collectorOf(address(morpho));
-        assertEq(a, handler.ghostActive(address(morpho)));
+    /// C4: venue status never ends, ordinary holders never get it, and the adapter is
+    /// approved exactly when the handler last left it so.
+    function invariant_venuesAndAdapter() public view {
+        assertTrue(pools.isVenue(address(v4)));
+        assertTrue(pools.isVenue(address(morpho)));
+        assertFalse(pools.isVenue(address(0)));
+        assertFalse(pools.isVenue(alice));
+        assertFalse(pools.isVenue(handler.col()));
+        assertEq(pools.isAdapter(address(venueAdapter)), handler.adapterApproved());
     }
 }

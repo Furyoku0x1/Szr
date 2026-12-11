@@ -9,7 +9,6 @@ import { DeployAcrossAdapter } from "../script/DeployAcrossAdapter.s.sol";
 import { AcrossAdapter } from "../src/treasury/AcrossAdapter.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
-import { IndexCustodianFees } from "../src/index/periphery/IndexCustodianFees.sol";
 import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 
@@ -23,45 +22,28 @@ contract DeployRemoteTreasuryScriptTest is RemoteWorld {
             DeployRemoteTreasury(deployCode("DeployRemoteTreasury.s.sol:DeployRemoteTreasury"));
     }
 
-    function _run(
-        uint256 chainId,
-        address auth,
-        address pm,
-        address wrapped,
-        address homeTr,
-        address[] memory custodians
-    ) internal returns (RemoteTreasury made, IIndexPools madePools, IndexCustodianFees fees) {
+    function _run(uint256 chainId, address auth, address pm, address wrapped, address homeTr)
+        internal
+        returns (RemoteTreasury made, IIndexPools madePools)
+    {
         IndexPools deployed;
-        (made, deployed, fees) = script.run(
+        (made, deployed) = script.run(
             chainId,
             ISzrLiquidity(auth),
             IPoolManager(pm),
             wrapped,
             IMetricFactory(address(0)),
-            homeTr,
-            custodians
+            homeTr
         );
         madePools = IIndexPools(address(deployed));
     }
 
-    function _assertCollector(IIndexPools on, address custodian, address fees) internal view {
-        assertTrue(on.isCustodian(custodian), "custodian");
-        (address collector,,) = on.collectorOf(custodian);
-        assertEq(collector, fees, "collector");
-    }
-
     function test_deploysThePoolsAndATreasuryThatIsTheirProtocol() public {
         uint64 nonce = vm.getNonce(DEFAULT_SENDER);
-        (RemoteTreasury made, IIndexPools madePools, IndexCustodianFees fees) = _run(
-            block.chainid,
-            address(authority),
-            address(manager),
-            address(weth),
-            home,
-            new address[](0)
-        );
-        assertEq(vm.getNonce(DEFAULT_SENDER), nonce + 5, "three creations, setPools, treasury");
-        assertEq(address(made), vm.computeCreateAddress(DEFAULT_SENDER, nonce + 4));
+        (RemoteTreasury made, IIndexPools madePools) =
+            _run(block.chainid, address(authority), address(manager), address(weth), home);
+        assertEq(vm.getNonce(DEFAULT_SENDER), nonce + 4, "three creations, treasury");
+        assertEq(address(made), vm.computeCreateAddress(DEFAULT_SENDER, nonce + 3));
         assertEq(address(made.authority()), address(authority));
         assertEq(address(made.poolManager()), address(manager));
         assertEq(made.weth(), address(weth));
@@ -71,29 +53,11 @@ contract DeployRemoteTreasuryScriptTest is RemoteWorld {
         assertEq(address(made.pools()), address(madePools));
         assertEq(madePools.protocol(), address(made));
         assertEq(address(madePools.liquidity()), address(authority));
-        assertEq(address(fees.pools()), address(madePools));
-        _assertCollector(madePools, address(manager), address(fees));
+        // H-1: the pool manager is a venue from the block after deployment.
+        assertFalse(madePools.isVenue(address(manager)), "not yet, in the deployment block");
+        vm.roll(block.number + 1);
+        assertTrue(madePools.isVenue(address(manager)), "a venue from the next block");
         assertTrue(madePools.aux().code.length != 0);
-    }
-
-    function test_eachCustodianGetsTheFeesContractAsCollector() public {
-        address[] memory custodians = new address[](2);
-        custodians[0] = address(manager);
-        custodians[1] = address(authority);
-        (, IIndexPools madePools, IndexCustodianFees fees) = _run(
-            block.chainid, address(authority), address(manager), address(weth), home, custodians
-        );
-        _assertCollector(madePools, address(manager), address(fees));
-        _assertCollector(madePools, address(authority), address(fees));
-    }
-
-    function test_aGivenCustodianListMustIncludeThePoolManager() public {
-        address[] memory custodians = new address[](1);
-        custodians[0] = address(authority);
-        vm.expectRevert(DeployRemoteTreasury.MissingPoolManagerCustodian.selector);
-        _run(
-            block.chainid, address(authority), address(manager), address(weth), home, custodians
-        );
     }
 
     function test_refusesWhatIsWrong() public {
@@ -101,48 +65,33 @@ contract DeployRemoteTreasuryScriptTest is RemoteWorld {
         address a = address(authority);
         address m = address(manager);
         address w = address(weth);
-        address[] memory none = new address[](0);
         vm.expectRevert(DeployRemoteTreasury.WrongChain.selector);
-        _run(chain + 1, a, m, w, home, none);
+        _run(chain + 1, a, m, w, home);
         vm.expectRevert(DeployRemoteTreasury.MissingAuthority.selector);
-        _run(chain, address(0xdead), m, w, home, none);
+        _run(chain, address(0xdead), m, w, home);
         vm.expectRevert(DeployRemoteTreasury.MissingPoolManager.selector);
-        _run(chain, a, address(0xdead), w, home, none);
+        _run(chain, a, address(0xdead), w, home);
         vm.expectRevert(DeployRemoteTreasury.MissingWeth.selector);
-        _run(chain, a, m, address(0xdead), home, none);
+        _run(chain, a, m, address(0xdead), home);
         vm.expectRevert(DeployRemoteTreasury.MissingHomeTreasury.selector);
-        _run(chain, a, m, w, address(0), none);
+        _run(chain, a, m, w, address(0));
     }
 
     function test_refusesAPoolManagerOtherThanTheAuthoritys() public {
         // Any contract that is not the authority's pool manager.
         vm.expectRevert(DeployRemoteTreasury.WrongPoolManager.selector);
-        _run(
-            block.chainid,
-            address(authority),
-            address(weth),
-            address(weth),
-            home,
-            new address[](0)
-        );
+        _run(block.chainid, address(authority), address(weth), address(weth), home);
     }
 
     function test_refusesAWethOtherThanTheAuthoritys() public {
         vm.expectRevert(DeployRemoteTreasury.WrongWeth.selector);
-        _run(
-            block.chainid,
-            address(authority),
-            address(manager),
-            address(manager),
-            home,
-            new address[](0)
-        );
+        _run(block.chainid, address(authority), address(manager), address(manager), home);
     }
 
     function test_refusesRobinhoodChain() public {
         vm.chainId(4663);
         vm.expectRevert(DeployRemoteTreasury.HomeChain.selector);
-        _run(4663, address(authority), address(manager), address(weth), home, new address[](0));
+        _run(4663, address(authority), address(manager), address(weth), home);
     }
 
     function test_readsOnlyItsOwnNames() public {
@@ -154,7 +103,7 @@ contract DeployRemoteTreasuryScriptTest is RemoteWorld {
         vm.setEnv("REMOTE_METRIC_FACTORY", "");
         vm.setEnv("REMOTE_INDEX_CUSTODIANS", "");
         vm.setEnv("WETH", vm.toString(address(0xBAD)));
-        (RemoteTreasury made, IndexPools madePools,) = script.run();
+        (RemoteTreasury made, IndexPools madePools) = script.run();
         assertEq(made.weth(), address(weth));
         assertEq(address(made.metricFactory()), address(0));
         assertEq(madePools.protocol(), address(made));

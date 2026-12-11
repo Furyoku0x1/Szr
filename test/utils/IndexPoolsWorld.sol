@@ -107,19 +107,16 @@ interface IIndexPools {
     function feesPerShare(uint256 id, address token) external view returns (uint256);
     function earned(uint256 id, address holder) external view returns (uint256[] memory amounts);
 
-    function isCustodian(address who) external view returns (bool);
-    function collectorOf(address custodian)
-        external
-        view
-        returns (address collector, address pending, uint256 activeAt);
-    function proposeCollector(address custodian, address collector) external;
-    function activateCollector(address custodian) external;
-    function cancelCollector(address custodian) external;
-    function revokeCollector(address custodian) external;
-    function collectFor(uint256 id, address custodian, address[] calldata tokenList)
+    function isAdapter(address who) external view returns (bool);
+    function venueOf(address venue) external view returns (address adapter, uint256 since);
+    function isVenue(address who) external view returns (bool);
+    function setAdapter(address adapter, bool approved) external;
+    function registerVenue(address venue, address adapter) external;
+    function setVenueAdapter(address venue, address adapter) external;
+    function collectFor(uint256 id, address venue, address[] calldata tokenList)
         external
         returns (uint256[] memory amounts);
-    function giveBack(uint256 id, address custodian, address[] calldata tokenList) external;
+    function toProtocol(uint256 id, address venue, address[] calldata tokenList) external;
 }
 
 /// @notice Test harness deploying `IndexPools` with a mock manager, sorted tokens and started
@@ -135,24 +132,27 @@ contract IndexPoolsWorld is Test {
     function setUp() public virtual {
         liquidity = new IndexManager();
         liquidity.setManager(address(this));
-        _deployPools(new address[](0), new address[](0));
+        _deployPools();
     }
 
-    /// Deploys a fresh singleton with the given custodians and initial collectors (zero for
-    /// none), replacing `pools` and `poolsAux`.
-    function _deployPools(address[] memory custodians, address[] memory collectors) internal {
+    /// Deploys a fresh singleton, replacing `pools` and `poolsAux`.
+    function _deployPools() internal {
+        _deployPoolsWith(address(0), new address[](0));
+    }
+
+    /// The same with an initial adapter and its venues, as the deploy scripts pass them.
+    function _deployPoolsWith(address adapter, address[] memory venues) internal {
         // Deploy Aux from a separate address so `address(this)`'s CREATE nonce stays unchanged
         // for tests whose sorted token pairs depend on deterministic deployment addresses.
         vm.prank(makeAddr("auxDeployer"));
-        poolsAux = new IndexPoolsAux(ISzrLiquidity(address(liquidity)), protocol, custodians);
+        poolsAux = new IndexPoolsAux(ISzrLiquidity(address(liquidity)), protocol);
+        // By artifact, so the test contracts do not embed the whole singleton and stay under
+        // the contract size limit.
         pools = IIndexPools(
-            address(
-                new IndexPools(
-                    ISzrLiquidity(address(liquidity)),
-                    protocol,
-                    poolsAux,
-                    custodians,
-                    collectors
+            deployCode(
+                "IndexPools.sol:IndexPools",
+                abi.encode(
+                    ISzrLiquidity(address(liquidity)), protocol, poolsAux, adapter, venues
                 )
             )
         );

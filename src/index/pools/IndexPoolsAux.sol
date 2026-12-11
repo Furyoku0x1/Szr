@@ -22,8 +22,8 @@ contract IndexPoolsAux is IndexPoolsState {
 
     address private immutable _self;
 
-    constructor(ISzrLiquidity liquidity_, address protocol_, address[] memory custodians_)
-        IndexPoolsState(liquidity_, protocol_, custodians_)
+    constructor(ISzrLiquidity liquidity_, address protocol_)
+        IndexPoolsState(liquidity_, protocol_)
     {
         _self = address(this);
     }
@@ -33,23 +33,18 @@ contract IndexPoolsAux is IndexPoolsState {
         _;
     }
 
-    /// @dev Returns this module's immutable `liquidity`, `protocol` and custodians to
-    /// `IndexPools`'s constructor over delegatecall so main can verify the pairing without
-    /// exposing any direct-callable getter or colliding with main's `liquidity()` /
-    /// `protocol()` selectors. Reverts with empty data once the caller has deployed code,
-    /// matching an unknown selector.
-    function _auxConfig()
-        external
-        view
-        onlyDelegateCall
-        returns (ISzrLiquidity, address, address[4] memory)
-    {
+    /// @dev Returns this module's immutable `liquidity` and `protocol` to `IndexPools`'s
+    /// constructor over delegatecall so main can verify the pairing without exposing any
+    /// direct-callable getter or colliding with main's `liquidity()` / `protocol()`
+    /// selectors. Reverts with empty data once the caller has deployed code, matching an
+    /// unknown selector.
+    function _auxConfig() external view onlyDelegateCall returns (ISzrLiquidity, address) {
         if (address(this).code.length != 0) {
             assembly ("memory-safe") {
                 revert(0, 0)
             }
         }
-        return (_liquidity, _protocol, _custodianList());
+        return (_liquidity, _protocol);
     }
 
     /// @notice Approves or revokes a hook for new pools. Pools already created keep their hook.
@@ -255,89 +250,51 @@ contract IndexPoolsAux is IndexPoolsState {
         nonReentrant
         returns (uint256[] memory amounts)
     {
-        // A custodian's fees go to its collector or back to holders, never to itself.
-        if (_isCustodian(msg.sender)) revert CustodianCollect();
+        // A venue's fees go to its adapter, never to the venue itself.
+        if (_isVenue(msg.sender)) revert VenueCollect();
         return _collect(id, msg.sender, tokenList);
     }
 
-    /// @notice `collect` for `custodian`'s fees, paid to the caller, its active collector.
-    function collectFor(uint256 id, address custodian, address[] calldata tokenList)
+    /// @notice `collect` for `venue`'s fees, paid to the caller, its approved adapter. The
+    /// order of the two checks is the safety rule: nobody can collect for a holder that is
+    /// not a venue yet.
+    function collectFor(uint256 id, address venue, address[] calldata tokenList)
         external
         onlyDelegateCall
         nonReentrant
         returns (uint256[] memory amounts)
     {
-        // Only custodians ever get a collector, so this also refuses a non-custodian.
-        if (msg.sender != _collectors[custodian].active) revert NotCollector();
-        return _collect(id, custodian, tokenList);
+        if (!_isVenue(venue)) revert NotVenue();
+        if (msg.sender != _venues[venue].adapter) revert NotAdapter();
+        if (!_adapters[msg.sender]) revert NotAdapter();
+        return _collect(id, venue, tokenList);
     }
 
-    /// @notice Moves `custodian`'s earned fees of each listed fee token of pool `id`, no cut,
-    /// into that token's timed release for the pool's holders. Anyone may call it while the
-    /// custodian has no active collector. No token moves.
-    function giveBack(uint256 id, address custodian, address[] calldata tokenList)
+    /// @notice Moves `venue`'s earned fees of each listed fee token of pool `id` to the
+    /// protocol's owed balance. Anyone may call it once the venue's adapter is no longer
+    /// approved, so nothing stays stuck. No token moves.
+    function toProtocol(uint256 id, address venue, address[] calldata tokenList)
         external
         onlyDelegateCall
         nonReentrant
     {
         Pool storage p = _startedPool(id);
-        if (!_isCustodian(custodian)) revert NotCustodian();
-        if (_collectors[custodian].active != address(0)) revert CollectorActive();
+        if (!_isVenue(venue)) revert NotVenue();
+        if (_adapters[_venues[venue].adapter]) revert AdapterApproved();
         uint256 count = p.flags & FLAG_COUNT_MASK;
         _releaseAll(p, p.feeCount);
         _syncAll(id, p, count);
-        uint256 holderShares = IndexShare(p.share).balanceOf(custodian);
+        uint256 venueShares = IndexShare(p.share).balanceOf(venue);
         for (uint256 i; i < tokenList.length; i++) {
             uint256 index = _feeIndex(id, tokenList[i]);
-            _settleToken(id, p, index, custodian, holderShares);
-            uint256 amount = _giveBackOne(p, holderFees[id][custodian][index], index, count);
-            if (amount != 0) emit GivenBack(id, custodian, tokenList[i], amount);
+            _settleToken(id, p, index, venue, venueShares);
+            HolderFee storage hf = holderFees[id][venue][index];
+            uint256 amount = hf.earned;
+            if (amount == 0) continue;
+            hf.earned = 0;
+            _owed[tokenList[i]] += amount;
+            emit SentToProtocol(id, venue, tokenList[i], amount);
         }
-    }
-
-    function proposeCollector(address custodian, address collector) external onlyDelegateCall {
-        _onlyManager();
-        if (!_isCustodian(custodian)) revert NotCustodian();
-        if (collector == address(0)) revert InvalidCollector();
-        if (_isCustodian(collector)) revert InvalidCollector();
-        if (collector == address(this)) revert InvalidCollector();
-        if (collector == _self) revert InvalidCollector();
-        uint256 activeAt = block.timestamp + _COLLECTOR_DELAY;
-        Collector storage c = _collectors[custodian];
-        c.pending = collector;
-        c.activeAt = SafeCastLib.toUint48(activeAt);
-        emit CollectorProposed(custodian, collector, activeAt);
-    }
-
-    /// @notice Anyone may activate a proposed collector once its delay has passed.
-    function activateCollector(address custodian) external onlyDelegateCall {
-        Collector storage c = _collectors[custodian];
-        address pending = c.pending;
-        if (pending == address(0)) revert CollectorNotReady();
-        if (block.timestamp < c.activeAt) revert CollectorNotReady();
-        c.active = pending;
-        c.pending = address(0);
-        c.activeAt = 0;
-        emit CollectorActivated(custodian, pending);
-    }
-
-    function cancelCollector(address custodian) external onlyDelegateCall {
-        _onlyManager();
-        if (!_isCustodian(custodian)) revert NotCustodian();
-        Collector storage c = _collectors[custodian];
-        c.pending = address(0);
-        c.activeAt = 0;
-        emit CollectorCancelled(custodian);
-    }
-
-    /// @notice Stops the active collector at once; a pending one keeps its own delay.
-    function revokeCollector(address custodian) external onlyDelegateCall {
-        _onlyManager();
-        if (!_isCustodian(custodian)) revert NotCustodian();
-        Collector storage c = _collectors[custodian];
-        address revoked = c.active;
-        c.active = address(0);
-        emit CollectorRevoked(custodian, revoked);
     }
 
     function _collect(uint256 id, address holder, address[] calldata tokenList)
@@ -680,28 +637,6 @@ contract IndexPoolsAux is IndexPoolsState {
         uint256 left = end - block.timestamp;
         uint256 total = held * left + added * _DONATION_RELEASE;
         return total / (held + added);
-    }
-
-    /// Adds a custodian's earned fee to the release at fee index `index`, capped so the
-    /// release (and the stored balance, for a basket token) stays within `uint128`.
-    function _giveBackOne(Pool storage p, HolderFee storage hf, uint256 index, uint256 count)
-        internal
-        returns (uint256 amount)
-    {
-        amount = hf.earned;
-        if (amount == 0) return 0;
-        Release storage rel = _releaseOf(p, index);
-        uint256 held = rel.amount;
-        uint256 used = held;
-        if (index < count) used += _readStored(p, index);
-        uint256 room = type(uint128).max - used;
-        if (amount > room) amount = room;
-        if (amount == 0) return 0;
-        hf.earned -= amount;
-        rel.end = SafeCastLib.toUint48(block.timestamp + _timeLeft(held, rel.end, amount));
-        rel.amount = uint128(held + amount);
-        rel.last = SafeCastLib.toUint48(block.timestamp);
-        p.releaseMask |= uint16(1 << index);
     }
 
     function _plainFpsNow(Pool storage p, uint256 index) internal view returns (uint256) {

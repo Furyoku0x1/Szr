@@ -3,6 +3,7 @@ pragma solidity 0.8.30;
 
 import { FixedPointMathLib } from "solady/utils/FixedPointMathLib.sol";
 import { IIndexPoolsHook } from "../../interfaces/IIndexPoolsHook.sol";
+import { IIndexVenueAdapter } from "../../interfaces/IIndexVenueAdapter.sol";
 import { ISzrLiquidity } from "../../interfaces/ISzrModules.sol";
 import { IndexMath } from "../IndexMath.sol";
 import { IndexShare } from "./IndexShare.sol";
@@ -60,52 +61,68 @@ contract IndexPools is IndexPoolsState {
 
     address public immutable aux;
 
-    /// @param custodians_ Up to four share holders (such as the v4 pool manager or Morpho)
-    /// whose shares carry no fees on transfer; fixed for good.
-    /// @param collectors_ Each custodian's collector from deployment, active at once; zero
-    /// for none. Same length as `custodians_`.
+    /// @param initialAdapter An adapter approved from deployment (zero for none), and
+    /// `initialVenues` its venues, registered at the deployment block so they count from the
+    /// next one, before any pool can exist.
     constructor(
         ISzrLiquidity liquidity_,
         address protocol_,
         IndexPoolsAux aux_,
-        address[] memory custodians_,
-        address[] memory collectors_
-    ) IndexPoolsState(liquidity_, protocol_, custodians_) {
+        address initialAdapter,
+        address[] memory initialVenues
+    ) IndexPoolsState(liquidity_, protocol_) {
         if (address(aux_).code.length == 0) revert WrongModule();
         (bool ok, bytes memory data) =
             address(aux_).delegatecall(abi.encodeCall(IndexPoolsAux._auxConfig, ()));
         if (!ok) revert WrongModule();
-        if (data.length != 192) revert WrongModule();
-        (ISzrLiquidity auxLiquidity, address auxProtocol, address[4] memory auxCustodians) =
-            abi.decode(data, (ISzrLiquidity, address, address[4]));
+        if (data.length != 64) revert WrongModule();
+        (ISzrLiquidity auxLiquidity, address auxProtocol) =
+            abi.decode(data, (ISzrLiquidity, address));
         if (auxLiquidity != liquidity_) revert WrongModule();
         if (auxProtocol != protocol_) revert WrongModule();
-        address[4] memory own = _custodianList();
-        for (uint256 i; i < 4; i++) {
-            if (auxCustodians[i] != own[i]) revert WrongModule();
-        }
-        _setInitialCollectors(custodians_, collectors_, address(aux_));
         aux = address(aux_);
         _shareImplementation = address(new IndexShare());
+        _setInitialVenues(initialAdapter, initialVenues, address(aux_));
     }
 
-    function _setInitialCollectors(
-        address[] memory custodians_,
-        address[] memory collectors_,
-        address module
-    ) internal {
-        if (collectors_.length != custodians_.length) {
-            revert LengthMismatch();
+    function _setInitialVenues(address adapter, address[] memory venues, address module)
+        private
+    {
+        if (adapter == address(0)) {
+            if (venues.length != 0) revert InvalidVenue();
+            return;
         }
-        for (uint256 i; i < collectors_.length; i++) {
-            address collector = collectors_[i];
-            if (collector == address(0)) continue;
-            if (_isCustodian(collector)) revert InvalidCollector();
-            if (collector == address(this)) revert InvalidCollector();
-            if (collector == module) revert InvalidCollector();
-            _collectors[custodians_[i]].active = collector;
-            emit CollectorActivated(custodians_[i], collector);
+        _checkAdapter(adapter, module);
+        _adapters[adapter] = true;
+        emit AdapterSet(adapter, true);
+        for (uint256 i; i < venues.length; i++) {
+            _register(venues[i], adapter, module);
         }
+    }
+
+    /// An adapter must be code that is neither this contract, the module, a share nor a venue.
+    function _checkAdapter(address adapter, address module) private view {
+        if (adapter == address(0)) revert InvalidAdapter();
+        if (adapter.code.length == 0) revert InvalidAdapter();
+        if (adapter == address(this)) revert InvalidAdapter();
+        if (adapter == module) revert InvalidAdapter();
+        if (_idOf[adapter] != 0) revert InvalidAdapter();
+        if (_venues[adapter].since != 0) revert InvalidAdapter();
+    }
+
+    /// Every refusal of D3 and D10, the adapter's `isVenue` included, then the record.
+    function _register(address venue, address adapter, address module) private {
+        if (venue == address(0)) revert InvalidVenue();
+        if (venue.code.length == 0) revert InvalidVenue();
+        if (venue == address(this)) revert InvalidVenue();
+        if (venue == module) revert InvalidVenue();
+        if (venue == _protocol) revert InvalidVenue();
+        if (_idOf[venue] != 0) revert InvalidVenue();
+        if (_adapters[venue]) revert InvalidVenue();
+        if (_venues[venue].since != 0) revert InvalidVenue();
+        if (!_vouches(adapter, venue)) revert InvalidVenue();
+        _venues[venue] = Venue(adapter, uint96(block.number));
+        emit VenueRegistered(venue, adapter);
     }
 
     /// @dev Routes every non-swap entry point and auxiliary view to `IndexPoolsAux` on this
@@ -158,20 +175,18 @@ contract IndexPools is IndexPoolsState {
         // The flash guard reads only this pool's transient epoch, so checking before settling
         // is the same as after: the pool is already up to date.
         bool custodial;
-        uint256 toIndex = _custodianIndex(to);
-        if (toIndex != 0) {
-            _enterCustodian(id, toIndex, amount);
+        if (_isVenue(to)) {
+            _enterCustodian(id, to, amount);
             custodial = true;
         }
-        uint256 fromIndex = _custodianIndex(from);
-        if (fromIndex != 0) {
-            _leaveCustodian(id, fromIndex, amount);
+        if (_isVenue(from)) {
+            _leaveCustodian(id, from, amount);
             custodial = true;
         }
         for (uint256 index; index < feeCount; index++) {
             _settleToken(id, p, index, from, fromBalance);
             _settleToken(id, p, index, to, toBalance);
-            // Shares moving to or from a custodian take no fees with them.
+            // Shares moving to or from a venue take no fees with them.
             if (custodial) continue;
             HolderFee storage fromFee = holderFees[id][from][index];
             uint256 fromEarned = fromFee.earned;
@@ -217,17 +232,60 @@ contract IndexPools is IndexPoolsState {
         return _idOf[share];
     }
 
-    function isCustodian(address who) external view returns (bool) {
-        return _isCustodian(who);
+    function isAdapter(address who) external view returns (bool) {
+        return _adapters[who];
     }
 
-    function collectorOf(address custodian)
-        external
-        view
-        returns (address collector, address pending, uint256 activeAt)
-    {
-        Collector memory c = _collectors[custodian];
-        return (c.active, c.pending, c.activeAt);
+    /// @notice A venue's adapter and the block it was registered in; zero when it is not one.
+    function venueOf(address venue) external view returns (address adapter, uint256 since) {
+        Venue memory v = _venues[venue];
+        return (v.adapter, v.since);
+    }
+
+    /// @notice Whether `who` is treated as a venue now: registered in an earlier block.
+    function isVenue(address who) external view returns (bool) {
+        return _isVenue(who);
+    }
+
+    /// @notice Approves or revokes an adapter at once. Revoking leaves its venues registered;
+    /// their fees then go to the protocol through `toProtocol`.
+    function setAdapter(address adapter, bool approved) external {
+        if (msg.sender != _liquidity.manager()) revert NotManager();
+        if (approved) _checkAdapter(adapter, aux);
+        _adapters[adapter] = approved;
+        emit AdapterSet(adapter, approved);
+    }
+
+    /// @notice Registers `venue` under an approved adapter that vouches for it. It counts as
+    /// a venue from the next block, and stays one for good.
+    function registerVenue(address venue, address adapter) external nonReentrant {
+        if (!_adapters[adapter]) revert InvalidVenue();
+        _register(venue, adapter, aux);
+    }
+
+    /// @notice Moves an existing venue to another approved adapter that vouches for it. Its
+    /// earned fees stay with it and are collected by the new adapter.
+    function setVenueAdapter(address venue, address adapter) external {
+        if (msg.sender != _liquidity.manager()) revert NotManager();
+        if (_venues[venue].since == 0) revert NotVenue();
+        if (!_adapters[adapter]) revert InvalidAdapter();
+        if (!_vouches(adapter, venue)) revert InvalidAdapter();
+        _venues[venue].adapter = adapter;
+        emit VenueAdapterSet(venue, adapter);
+    }
+
+    /// `adapter.isVenue(venue)` as a gas-capped staticcall that must return exactly the
+    /// word 1, so a hostile adapter cannot burn the caller's gas or return junk.
+    function _vouches(address adapter, address venue) private view returns (bool ok) {
+        bytes memory data = abi.encodeCall(IIndexVenueAdapter.isVenue, (venue));
+        uint256 word;
+        assembly ("memory-safe") {
+            ok := staticcall(200000, adapter, add(data, 0x20), mload(data), 0, 0x20)
+            if iszero(eq(returndatasize(), 0x20)) { ok := 0 }
+            word := mload(0)
+        }
+        if (!ok) return false;
+        return word == 1;
     }
 
     function totalSupply(uint256 id) external view nonReadReentrant returns (uint256) {

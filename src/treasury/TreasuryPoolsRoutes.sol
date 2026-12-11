@@ -272,9 +272,9 @@ abstract contract TreasuryPoolsRoutes is ReentrancyGuard, IUnlockCallback, IMetr
     {
         if (amount > type(uint128).max) revert AboveMaximum();
         // The treasury never hands shares to a venue. On Metric an ERC-20 transfer would carry
-        // the treasury's earned fees away; on v4 (a custodian) the fees would stay behind but
-        // the treasury would then need a sale route back. Shares leave only through an INDEX
-        // hop or `exitIndex`.
+        // the treasury's earned fees away; on v4 (a registered venue) the fees would stay behind
+        // but the treasury would then need a sale route back. Shares leave only through an
+        // INDEX hop or `exitIndex`.
         if (hop.venue != Venue.INDEX) {
             if (pools.idOf(tokenIn) != 0) revert ShareInput();
         }

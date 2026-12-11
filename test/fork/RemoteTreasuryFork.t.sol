@@ -70,12 +70,11 @@ contract RemoteTreasuryBaseForkTest is Test {
         ISzrLiquidity auth = ISzrLiquidity(address(authority));
         RemoteTreasuryMaker maker =
             RemoteTreasuryMaker(deployCode("RemoteWorld.sol:RemoteTreasuryMaker"));
-        address[] memory none = new address[](0);
         address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
-        address aux =
-            deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted, none));
+        address aux = deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted));
         address madePools = deployCode(
-            "IndexPools.sol:IndexPools", abi.encode(auth, predicted, aux, none, none)
+            "IndexPools.sol:IndexPools",
+            abi.encode(auth, predicted, aux, address(0), new address[](0))
         );
         RemoteTreasury treasury = maker.make(
             auth,

@@ -8,7 +8,7 @@ import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexPoolsAux } from "../src/index/pools/IndexPoolsAux.sol";
-import { IndexCustodianFees } from "../src/index/periphery/IndexCustodianFees.sol";
+import { FixedVenueAdapter } from "../src/index/venues/FixedVenueAdapter.sol";
 import { HookAuthority } from "../src/HookAuthority.sol";
 import { RemoteTreasury } from "../src/treasury/RemoteTreasury.sol";
 import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
@@ -16,18 +16,20 @@ import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
 /// @notice Deploys the shared index pools and their remote treasury on a chain without SZR
 /// (`docs/specs/remote-treasury.md`, ported to `IndexPools` per `DeployPoolsTreasury`). The
 /// pools' `protocol` never changes, so it is the treasury's address, predicted from the
-/// broadcaster's live nonce: `IndexPoolsAux`, `IndexCustodianFees`, `IndexPools`, `setPools`,
-/// then `RemoteTreasury` at the fifth nonce. A wrong prediction reverts the run in simulation.
+/// broadcaster's live nonce: `FixedVenueAdapter`, `IndexPoolsAux`, `IndexPools`, then
+/// `RemoteTreasury` at the fourth nonce. A wrong prediction reverts the run in simulation.
 /// @dev Its variables start with `REMOTE_` because forge loads `.env` into every script and the
 /// plain names mean Robinhood Chain's. `REMOTE_METRIC_FACTORY` may be left unset: Metric hops
-/// then revert. `REMOTE_INDEX_CUSTODIANS` (comma separated, up to four) are the share holders
-/// whose shares carry no fees; unset, it is `REMOTE_POOL_MANAGER` alone. A list given must
-/// include `REMOTE_POOL_MANAGER`, the treasury's own v4 venue. `REMOTE_POOL_MANAGER` and
-/// `REMOTE_WETH` must be the authority's own `poolManager` and `backingAsset`.
+/// then revert.
+/// The pool manager is the treasury's own v4 venue: a `FixedVenueAdapter` for it is deployed
+/// and passed to the pools as their initial adapter and venue (it counts from the block
+/// after deployment). Other adapters are approved later (`setAdapter`) and their venues
+/// registered. `REMOTE_POOL_MANAGER` and `REMOTE_WETH` must be the
+/// authority's own `poolManager` and `backingAsset`.
 /// Set the deployed treasury as the arbitrage hook's `TREASURY`.
 ///
-/// Broadcast procedure (the prediction holds only if the five transactions are the
-/// broadcaster's next five):
+/// Broadcast procedure (the prediction holds only if the three transactions are the
+/// broadcaster's next three):
 /// 1. Use a dedicated, fresh key for this run and nothing else.
 /// 2. Run with `--slow`, so each transaction is mined before the next is sent.
 /// 3. If the run stops part way, recover only with `--resume`; never re-run from the start.
@@ -44,22 +46,17 @@ contract DeployRemoteTreasury is Script {
     error MissingWeth();
     error MissingHomeTreasury();
     error WrongPrediction();
-    error MissingPoolManagerCustodian();
     error WrongPoolManager();
     error WrongWeth();
 
-    function run()
-        external
-        returns (RemoteTreasury treasury, IndexPools pools, IndexCustodianFees fees)
-    {
+    function run() external returns (RemoteTreasury treasury, IndexPools pools) {
         return run(
             vm.envUint("EXPECTED_CHAIN_ID"),
             ISzrLiquidity(vm.envAddress("REMOTE_AUTHORITY")),
             IPoolManager(vm.envAddress("REMOTE_POOL_MANAGER")),
             vm.envAddress("REMOTE_WETH"),
             IMetricFactory(vm.envOr("REMOTE_METRIC_FACTORY", address(0))),
-            vm.envAddress("REMOTE_HOME_TREASURY"),
-            vm.envOr("REMOTE_INDEX_CUSTODIANS", ",", new address[](0))
+            vm.envAddress("REMOTE_HOME_TREASURY")
         );
     }
 
@@ -70,14 +67,12 @@ contract DeployRemoteTreasury is Script {
         IPoolManager poolManager,
         address weth,
         IMetricFactory metricFactory,
-        address homeTreasury,
-        address[] memory custodians
-    ) public returns (RemoteTreasury treasury, IndexPools pools, IndexCustodianFees fees) {
+        address homeTreasury
+    ) public returns (RemoteTreasury treasury, IndexPools pools) {
         _validate(chainId, authority, poolManager, weth, homeTreasury);
-        custodians = _custodians(poolManager, custodians);
         vm.startBroadcast();
         address predicted = _predict();
-        (pools, fees) = _deployPools(authority, predicted, custodians);
+        pools = _deployPools(authority, predicted, address(poolManager));
         treasury = new RemoteTreasury(
             authority,
             poolManager,
@@ -95,7 +90,6 @@ contract DeployRemoteTreasury is Script {
         console2.log("REMOTE_TREASURY", address(treasury));
         console2.log("INDEX_POOLS", address(pools));
         console2.log("INDEX_POOLS_AUX", pools.aux());
-        console2.log("INDEX_CUSTODIAN_FEES", address(fees));
         console2.logBytes32(address(treasury).codehash);
     }
 
@@ -121,43 +115,21 @@ contract DeployRemoteTreasury is Script {
         if (hookAuthority.backingAsset() != weth) revert WrongWeth();
     }
 
-    /// Unset, the pool manager alone; given, it must be in the list.
-    function _custodians(IPoolManager poolManager, address[] memory custodians)
-        internal
-        pure
-        returns (address[] memory)
-    {
-        address pm = address(poolManager);
-        if (custodians.length == 0) {
-            custodians = new address[](1);
-            custodians[0] = pm;
-            return custodians;
-        }
-        for (uint256 index; index < custodians.length; index++) {
-            if (custodians[index] == pm) return custodians;
-        }
-        revert MissingPoolManagerCustodian();
-    }
-
-    /// The treasury's address: four transactions (three creations and `setPools`) come
+    /// The treasury's address: three creations come
     /// before it, from the broadcaster's nonce as the chain has it now.
     function _predict() internal returns (address) {
         (, address deployer,) = vm.readCallers();
-        return vm.computeCreateAddress(deployer, vm.getNonce(deployer) + 4);
+        return vm.computeCreateAddress(deployer, vm.getNonce(deployer) + 3);
     }
 
-    function _deployPools(
-        ISzrLiquidity authority,
-        address predicted,
-        address[] memory custodians
-    ) internal returns (IndexPools pools, IndexCustodianFees fees) {
-        IndexPoolsAux aux = new IndexPoolsAux(authority, predicted, custodians);
-        fees = new IndexCustodianFees();
-        address[] memory collectors = new address[](custodians.length);
-        for (uint256 index; index < custodians.length; index++) {
-            collectors[index] = address(fees);
-        }
-        pools = new IndexPools(authority, predicted, aux, custodians, collectors);
-        fees.setPools(address(pools));
+    function _deployPools(ISzrLiquidity authority, address predicted, address poolManager)
+        internal
+        returns (IndexPools pools)
+    {
+        address[] memory venues = new address[](1);
+        venues[0] = poolManager;
+        FixedVenueAdapter adapter = new FixedVenueAdapter(venues);
+        IndexPoolsAux aux = new IndexPoolsAux(authority, predicted);
+        pools = new IndexPools(authority, predicted, aux, address(adapter), venues);
     }
 }

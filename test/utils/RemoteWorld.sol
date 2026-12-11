@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import { TestVenueAdapter, registerTestVenues } from "./TestVenueAdapter.sol";
 import { Test } from "forge-std/Test.sol";
 import { IHooks } from "v4-core/interfaces/IHooks.sol";
 import { IPoolManager } from "v4-core/interfaces/IPoolManager.sol";
@@ -13,7 +14,6 @@ import { WrappingAsset } from "./ArbitrageNative.sol";
 import { MockMetricFactory, MockMetricPool } from "./metric/MockMetricPool.sol";
 import { IIndexPools } from "./IndexPoolsWorld.sol";
 import { HookAuthority } from "../../src/HookAuthority.sol";
-import { IndexCustodianFees } from "../../src/index/periphery/IndexCustodianFees.sol";
 import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
 import { RemoteTreasury } from "../../src/treasury/RemoteTreasury.sol";
@@ -52,7 +52,7 @@ abstract contract RemoteWorld is Test {
     HookAuthority internal authority;
     MockMetricFactory internal metricFactory;
     RemoteTreasuryMaker internal maker;
-    IndexCustodianFees internal custodianFees;
+    TestVenueAdapter internal venueAdapter;
     IIndexPools internal pools;
     RemoteTreasury internal treasury;
     PoolModifyLiquidityTest internal provider;
@@ -72,7 +72,7 @@ abstract contract RemoteWorld is Test {
         authority = new HookAuthority(address(manager), address(weth), address(this));
         metricFactory = new MockMetricFactory();
         maker = RemoteTreasuryMaker(deployCode("RemoteWorld.sol:RemoteTreasuryMaker"));
-        (treasury, pools, custodianFees) = _remote(IMetricFactory(address(metricFactory)));
+        (treasury, pools) = _remote(IMetricFactory(address(metricFactory)));
         provider = new PoolModifyLiquidityTest(manager);
         coin = new TestAsset();
         usdg = new TestAsset();
@@ -83,25 +83,19 @@ abstract contract RemoteWorld is Test {
 
     function _remote(IMetricFactory factory)
         internal
-        returns (RemoteTreasury made, IIndexPools madePools, IndexCustodianFees madeFees)
+        returns (RemoteTreasury made, IIndexPools madePools)
     {
-        address[] memory custodians = new address[](1);
-        custodians[0] = address(manager);
         address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
         address aux = deployCode(
             "IndexPoolsAux.sol:IndexPoolsAux",
-            abi.encode(ISzrLiquidity(address(authority)), predicted, custodians)
+            abi.encode(ISzrLiquidity(address(authority)), predicted)
         );
-        madeFees = new IndexCustodianFees();
-        address[] memory collectors = new address[](1);
-        collectors[0] = address(madeFees);
         address deployed = deployCode(
             "IndexPools.sol:IndexPools",
             abi.encode(
-                ISzrLiquidity(address(authority)), predicted, aux, custodians, collectors
+                ISzrLiquidity(address(authority)), predicted, aux, address(0), new address[](0)
             )
         );
-        madeFees.setPools(deployed);
         madePools = IIndexPools(deployed);
         made = maker.make(
             ISzrLiquidity(address(authority)),
@@ -113,6 +107,9 @@ abstract contract RemoteWorld is Test {
             HOME_CHAIN
         );
         assertEq(address(made), predicted, "predicted remote treasury");
+        address[] memory venues = new address[](1);
+        venues[0] = address(manager);
+        venueAdapter = registerTestVenues(deployed, venues);
     }
 
     function _approveAll(TestAsset asset) internal {

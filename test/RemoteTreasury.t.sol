@@ -151,7 +151,7 @@ contract RemoteTreasuryTest is RemoteWorld {
     }
 
     function test_withNoMetricFactoryAMetricHopReverts() public {
-        (RemoteTreasury bare, IIndexPools barePools,) = _remote(IMetricFactory(address(0)));
+        (RemoteTreasury bare, IIndexPools barePools) = _remote(IMetricFactory(address(0)));
         MockMetricPool pool = _metricPool(address(usdg), address(coin));
         coin.mint(address(bare), 100e18);
         vm.expectRevert();

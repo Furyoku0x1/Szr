@@ -7,7 +7,6 @@ import { IIndexPools } from "./utils/IndexPoolsWorld.sol";
 import { DeployPoolsTreasury } from "../script/DeployPoolsTreasury.s.sol";
 import { SzrPoolsTreasury } from "../src/treasury/SzrPoolsTreasury.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
-import { IndexCustodianFees } from "../src/index/periphery/IndexCustodianFees.sol";
 import { SzrCore } from "../src/SzrCore.sol";
 import { IMetricFactory } from "../src/interfaces/metric/IMetricFactory.sol";
 
@@ -24,32 +23,18 @@ contract DeployPoolsTreasuryScriptTest is SzrWorld {
             DeployPoolsTreasury(deployCode("DeployPoolsTreasury.s.sol:DeployPoolsTreasury"));
     }
 
-    function _run(address[] memory custodians)
-        internal
-        returns (SzrPoolsTreasury treasury, IIndexPools pools, IndexCustodianFees fees)
-    {
+    function _run() internal returns (SzrPoolsTreasury treasury, IIndexPools pools) {
         IndexPools made;
-        (treasury, made, fees) =
-            script.run(core, IMetricFactory(address(metricFactory)), custodians);
+        (treasury, made) = script.run(core, IMetricFactory(address(metricFactory)));
         pools = IIndexPools(address(made));
-    }
-
-    function _assertCollector(IIndexPools pools, address custodian, address fees)
-        internal
-        view
-    {
-        assertTrue(pools.isCustodian(custodian), "custodian");
-        (address collector,,) = pools.collectorOf(custodian);
-        assertEq(collector, fees, "collector");
     }
 
     function test_deploysThePoolsAndATreasuryThatIsTheirProtocol() public {
         // With no key given, the broadcaster is Foundry's default sender.
         uint64 nonce = vm.getNonce(DEFAULT_SENDER);
-        (SzrPoolsTreasury treasury, IIndexPools pools, IndexCustodianFees fees) =
-            _run(new address[](0));
-        assertEq(vm.getNonce(DEFAULT_SENDER), nonce + 5, "three creations, setPools, treasury");
-        assertEq(address(treasury), vm.computeCreateAddress(DEFAULT_SENDER, nonce + 4));
+        (SzrPoolsTreasury treasury, IIndexPools pools) = _run();
+        assertEq(vm.getNonce(DEFAULT_SENDER), nonce + 4, "three creations, treasury");
+        assertEq(address(treasury), vm.computeCreateAddress(DEFAULT_SENDER, nonce + 3));
         assertEq(pools.protocol(), address(treasury));
         assertEq(address(pools.liquidity()), address(locker));
         assertEq(address(treasury.pools()), address(pools));
@@ -57,36 +42,36 @@ contract DeployPoolsTreasuryScriptTest is SzrWorld {
         assertEq(treasury.weth(), address(backing));
         assertEq(address(treasury.poolManager()), address(manager));
         assertEq(address(treasury.metricFactory()), address(metricFactory));
-        assertEq(address(fees.pools()), address(pools));
-        // Unset, the custodians are the pool manager alone.
-        _assertCollector(pools, address(manager), address(fees));
+        // H-1: the pool manager is registered by the pools' constructor, so it is a venue from
+        // the block after deployment, before any pool can exist.
+        assertFalse(pools.isVenue(address(manager)), "not yet, in the deployment block");
+        vm.roll(block.number + 1);
+        assertTrue(pools.isVenue(address(manager)), "a venue from the next block");
+        (address adapter,) = pools.venueOf(address(manager));
+        assertTrue(pools.isAdapter(adapter), "its adapter is approved");
         // The aux module was made for the same treasury, or the pools would have refused it.
         assertTrue(pools.aux().code.length != 0);
     }
 
-    function test_eachCustodianGetsTheFeesContractAsCollector() public {
-        address[] memory custodians = new address[](2);
-        custodians[0] = address(manager);
-        custodians[1] = address(locker);
-        (, IIndexPools pools, IndexCustodianFees fees) = _run(custodians);
-        _assertCollector(pools, address(manager), address(fees));
-        _assertCollector(pools, address(locker), address(fees));
-    }
-
     function test_runsTwiceFromTheSameBroadcaster() public {
-        (SzrPoolsTreasury first,,) = _run(new address[](0));
-        (SzrPoolsTreasury second, IIndexPools pools,) = _run(new address[](0));
+        (SzrPoolsTreasury first,) = _run();
+        (SzrPoolsTreasury second, IIndexPools pools) = _run();
         assertTrue(address(first) != address(second));
         assertEq(pools.protocol(), address(second));
     }
 
+    function test_refusesAPoolManagerWithoutCode() public {
+        vm.etch(address(manager), "");
+        vm.expectRevert(DeployPoolsTreasury.MissingPoolManager.selector);
+        script.run(core, IMetricFactory(address(metricFactory)));
+    }
+
     function test_refusesWhatIsWrong() public {
         IMetricFactory factory = IMetricFactory(address(metricFactory));
-        address[] memory none = new address[](0);
         vm.expectRevert(DeployPoolsTreasury.MissingCore.selector);
-        script.run(SzrCore(address(0xdead)), factory, none);
+        script.run(SzrCore(address(0xdead)), factory);
         vm.expectRevert(DeployPoolsTreasury.MissingMetricFactory.selector);
-        script.run(core, IMetricFactory(address(0xbeef)), none);
+        script.run(core, IMetricFactory(address(0xbeef)));
         SzrCore bare = SzrCore(
             deployCode(
                 "SzrCore.sol:SzrCore",
@@ -99,13 +84,6 @@ contract DeployPoolsTreasuryScriptTest is SzrWorld {
             )
         );
         vm.expectRevert(DeployPoolsTreasury.MissingLiquidity.selector);
-        script.run(bare, factory, none);
-    }
-
-    function test_aGivenCustodianListMustIncludeThePoolManager() public {
-        address[] memory custodians = new address[](1);
-        custodians[0] = address(locker);
-        vm.expectRevert(DeployPoolsTreasury.MissingPoolManagerCustodian.selector);
-        script.run(core, IMetricFactory(address(metricFactory)), custodians);
+        script.run(bare, factory);
     }
 }

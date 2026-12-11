@@ -12,6 +12,7 @@ import {
     CustodianActor,
     MockV4Custodian
 } from "./IndexPoolsCustodianKit.t.sol";
+import { registerTestVenues } from "./utils/TestVenueAdapter.sol";
 
 /// @notice Records runs of the real `IndexPools` for the Lean models in `proofs/` to replay
 /// (`proofs/PoolsFixtures.lean`). After every call it prints the raw stored fields the models
@@ -158,9 +159,8 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         _line(_n(_n(_n("DIMS", toks.length - 1), who.length - 1), pools.poolCount()));
         _line(_n("PROTO", 5));
         for (uint256 h = 1; h < who.length; h++) {
-            if (!pools.isCustodian(who[h])) continue;
-            (address active,,) = pools.collectorOf(who[h]);
-            _line(_n(_n("CUST", h), _no(active)));
+            if (!pools.isVenue(who[h])) continue;
+            _line(_n(_n("CUST", h), 0));
         }
         for (uint256 t = 1; t < toks.length; t++) {
             _line(_n(_n("IDOF", t), pools.idOf(toks[t])));
@@ -273,11 +273,6 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
             for (uint256 h = 1; h < who.length; h++) {
                 _state(_n(_n(_n("X", h), t), pools.deferred(who[h], toks[t])), 1);
             }
-        }
-        for (uint256 h = 1; h < who.length; h++) {
-            if (!pools.isCustodian(who[h])) continue;
-            (address active, address pending, uint256 at) = pools.collectorOf(who[h]);
-            _state(_n(_n(_n(_n("K", h), _no(active)), _no(pending)), at), 3);
         }
         _state(_n("T", vm.getBlockTimestamp()), 1);
     }
@@ -411,34 +406,6 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         string memory text = string.concat(_n(_n(_n("collectFor", id), cust), h), fs);
         bytes memory data = abi.encodeCall(pools.collectFor, (id, who[cust], list));
         _do(text, h, address(pools), data, ok);
-    }
-
-    /// `giveBack` of custodian `cust`'s fees, called by holder `h`.
-    function _giveBack(uint256 h, uint256 id, uint256 cust, uint256 mask, bool ok) internal {
-        (address[] memory list, string memory fs) = _feeList(id, mask);
-        string memory text = string.concat(_n(_n(_n("giveBack", id), cust), h), fs);
-        bytes memory data = abi.encodeCall(pools.giveBack, (id, who[cust], list));
-        _do(text, h, address(pools), data, ok);
-    }
-
-    function _propose(uint256 h, uint256 cust, uint256 coll, bool ok) internal {
-        bytes memory data = abi.encodeCall(pools.proposeCollector, (who[cust], who[coll]));
-        _do(_n(_n(_n("propose", h), cust), coll), h, address(pools), data, ok);
-    }
-
-    function _activate(uint256 h, uint256 cust, bool ok) internal {
-        bytes memory data = abi.encodeCall(pools.activateCollector, (who[cust]));
-        _do(_n(_n("activate", h), cust), h, address(pools), data, ok);
-    }
-
-    function _cancel(uint256 h, uint256 cust, bool ok) internal {
-        bytes memory data = abi.encodeCall(pools.cancelCollector, (who[cust]));
-        _do(_n(_n("cancel", h), cust), h, address(pools), data, ok);
-    }
-
-    function _revoke(uint256 h, uint256 cust, bool ok) internal {
-        bytes memory data = abi.encodeCall(pools.revokeCollector, (who[cust]));
-        _do(_n(_n("revoke", h), cust), h, address(pools), data, ok);
     }
 
     function _claim(uint256 h, uint256 no, uint256 recipient, bool ok) internal {
@@ -825,14 +792,14 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
 
     // ---------------------------------------------------------------- (c) custodians
 
-    /// Custodians U (holder 6, no collector) and V (holder 7, collector carol) of a singleton
+    /// Venues U (holder 6) and V (holder 7), registered through a test adapter, of a singleton
     /// with inner pool B `[X, Y]` and outer pool A `[S_B, Z]`, whose fee indices 2 and 3 (the
     /// inner pool's tokens) are past its basket.
     function testRecordCustodian() public {
         if (vm.envOr("LEAN_FIXTURES", uint256(0)) == 0) return;
         _custodianSetup();
         _custodianFees();
-        _custodianCollectors();
+        _custodianFlash();
         _finish();
     }
 
@@ -840,9 +807,8 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         address[] memory custodians = new address[](2);
         custodians[0] = address(new MockV4Custodian());
         custodians[1] = address(new MockV4Custodian());
-        address[] memory collectors = new address[](2);
-        collectors[1] = carol;
-        _deployPools(custodians, collectors);
+        _deployPools();
+        registerTestVenues(address(pools), custodians);
         nested = INestedIndexPools(address(pools));
         _begin("custodian");
         who.push(custodians[0]);
@@ -876,44 +842,16 @@ contract IndexPoolsFixturesTest is IndexPoolsNestedWorld {
         _swap(4, 4, _one(_in(b1, ny, nx, 12e6)), true);
         _swap(4, 4, _one(_in(a1, nz, s1, 2e18)), true);
         _swap(3, 3, _one(_in(b1, nx, ny, 5e18)), true);
-        // A custodian may not collect; only its active collector may, for it.
+        // A venue may not collect, and only its adapter may collect for it.
         _collect(cu, a1, 0xf, false);
-        _collectFor(4, a1, cv, 0xf, true);
-        _collectFor(2, a1, cv, 0x3, false);
-        _collectFor(4, a1, cu, 0x3, false);
-        // Back to the holders, the inner pool's tokens (fee indices 2, 3) included.
-        _giveBack(3, a1, cu, 0xf, true);
-        _giveBack(3, a1, cv, 0x3, false);
-        _giveBack(2, b1, cu, 0x3, true);
+        _collectFor(4, a1, cv, 0xf, false);
+        _collectFor(4, a1, 3, 0x3, false);
         _warp(6 hours);
         _collect(2, a1, 0xf);
         _collect(3, a1, 0xf);
         // Out of a custodian, and from one custodian to the other.
         _transfer(a1, cu, 2, 5e22, true);
         _transfer(a1, cv, cu, 1e22, true);
-    }
-
-    function _custodianCollectors() internal {
-        _revoke(2, cv, false);
-        _revoke(1, cv, true);
-        _collectFor(4, a1, cv, 0xf, false);
-        _giveBack(3, a1, cv, 0xf, true);
-        _propose(1, cu, 3, true);
-        _propose(1, cu, cv, false);
-        _propose(2, cu, 3, false);
-        _activate(2, cu, false);
-        _warp(7 days);
-        _activate(2, cu, true);
-        _swap(4, 4, _one(_in(b1, nx, ny, 3e18)), true);
-        _swap(4, 4, _one(_in(a1, nz, s1, 1e18)), true);
-        _collectFor(3, a1, cu, 0xf, true);
-        _giveBack(2, a1, cu, 0x1, false);
-        _propose(1, cv, 4, true);
-        _cancel(1, cv, true);
-        _activate(2, cv, false);
-        _cancel(2, cv, false);
-        _collect(3, b1, 3);
-        _custodianFlash();
     }
 
     /// One-transaction batches through the actor: the flash guard (`FlashedCustodian`).

@@ -12,12 +12,11 @@ import { ISzrLiquidity } from "../src/interfaces/ISzrModules.sol";
 /// @dev Built through `maker` (`new`), so the exact error of each refusal can be checked.
 contract RemoteTreasuryConstructorTest is RemoteWorld {
     function _pairedPools(ISzrLiquidity auth) internal returns (ITreasuryPools) {
-        address[] memory none = new address[](0);
         address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
-        address aux =
-            deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted, none));
+        address aux = deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(auth, predicted));
         address made = deployCode(
-            "IndexPools.sol:IndexPools", abi.encode(auth, predicted, aux, none, none)
+            "IndexPools.sol:IndexPools",
+            abi.encode(auth, predicted, aux, address(0), new address[](0))
         );
         return ITreasuryPools(made);
     }

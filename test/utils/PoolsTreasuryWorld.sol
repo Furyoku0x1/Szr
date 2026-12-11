@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import { TestVenueAdapter, registerTestVenues } from "./TestVenueAdapter.sol";
 import { SzrWorld } from "./SzrWorld.sol";
 import { TestAsset } from "./TestAsset.sol";
 import { WrappingAsset } from "./ArbitrageNative.sol";
@@ -154,14 +155,15 @@ contract PoolsTreasuryMaker {
 }
 
 /// @dev The SZR test world with a shared pools contract whose `protocol` is the treasury,
-/// deployed at the address predicted for it, and the v4 pool manager as the pools' one
-/// custodian (no collector). Builders for every venue, as in `TreasuryWorld`. This contract
+/// deployed at the address predicted for it, and the v4 pool manager registered as a venue
+/// through a test adapter. Builders for every venue, as in `TreasuryWorld`. This contract
 /// is Liquidity's manager, so it approves the pools' hooks and runs the treasury.
 abstract contract PoolsTreasuryWorld is SzrWorld {
     uint256 internal constant FAR = type(uint256).max;
     uint256 internal constant FEE = 3e15;
 
     PoolsTreasuryMaker internal maker;
+    TestVenueAdapter internal venueAdapter;
     SzrPoolsTreasury internal treasury;
     IIndexPools internal pools;
     TestAsset internal coin;
@@ -196,21 +198,22 @@ abstract contract PoolsTreasuryWorld is SzrWorld {
     /// code of all three and goes over the size limit; the maker passes reverts up.
     function _deployPoolsAndTreasury() internal returns (IIndexPools made, SzrPoolsTreasury t) {
         maker = PoolsTreasuryMaker(deployCode("PoolsTreasuryWorld.sol:PoolsTreasuryMaker"));
-        address[] memory custodians = new address[](1);
-        custodians[0] = address(manager);
-        address[] memory collectors = new address[](1);
         address predicted = vm.computeCreateAddress(address(maker), vm.getNonce(address(maker)));
-        address aux = deployCode(
-            "IndexPoolsAux.sol:IndexPoolsAux", abi.encode(locker, predicted, custodians)
-        );
+        address aux =
+            deployCode("IndexPoolsAux.sol:IndexPoolsAux", abi.encode(locker, predicted));
         made = IIndexPools(
             deployCode(
                 "IndexPools.sol:IndexPools",
-                abi.encode(locker, predicted, aux, custodians, collectors)
+                abi.encode(locker, predicted, aux, address(0), new address[](0))
             )
         );
         t = _make(ITreasuryPools(address(made)));
         assertEq(address(t), predicted, "predicted");
+        // The v4 pool manager is the treasury's own venue, so shares paid out of it carry no
+        // fees and are guarded, as the spec expects.
+        address[] memory venues = new address[](1);
+        venues[0] = address(manager);
+        venueAdapter = registerTestVenues(address(made), venues);
     }
 
     function _make(ITreasuryPools with) internal returns (SzrPoolsTreasury) {

@@ -159,69 +159,57 @@ contract IndexPoolsSplitTest is IndexPoolsWorld {
     }
 
     function testMismatchedLiquidityOrProtocolRevertsAtConstruction() public {
-        IndexManager otherLiquidity = new IndexManager();
+        ISzrLiquidity other = ISzrLiquidity(address(new IndexManager()));
+        ISzrLiquidity liq = ISzrLiquidity(address(liquidity));
         address otherProtocol = makeAddr("otherProtocol");
 
         // Aux itself refuses zero addresses.
         vm.expectRevert(IndexPoolsState.ZeroAddress.selector);
-        new IndexPoolsAux(ISzrLiquidity(address(0)), protocol, _none());
+        _newAux(ISzrLiquidity(address(0)), protocol);
         vm.expectRevert(IndexPoolsState.ZeroAddress.selector);
-        new IndexPoolsAux(ISzrLiquidity(address(liquidity)), address(0), _none());
+        _newAux(liq, address(0));
 
         // Main refuses zero aux, EOA aux, unrelated contract aux.
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(
-            ISzrLiquidity(address(liquidity)),
-            protocol,
-            IndexPoolsAux(address(0)),
-            _none(),
-            _none()
-        );
+        _newMain(IndexPoolsAux(address(0)));
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(
-            ISzrLiquidity(address(liquidity)), protocol, IndexPoolsAux(alice), _none(), _none()
-        );
+        _newMain(IndexPoolsAux(alice));
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(
-            ISzrLiquidity(address(liquidity)),
-            protocol,
-            IndexPoolsAux(address(liquidity)),
-            _none(),
-            _none()
-        );
+        _newMain(IndexPoolsAux(address(liquidity)));
 
-        // Mismatched liquidity.
-        IndexPoolsAux wrongLiq =
-            new IndexPoolsAux(ISzrLiquidity(address(otherLiquidity)), protocol, _none());
+        // Mismatched liquidity, protocol, and both.
+        IndexPoolsAux wrongLiq = _newAux(other, protocol);
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(ISzrLiquidity(address(liquidity)), protocol, wrongLiq, _none(), _none());
-
-        // Mismatched protocol.
-        IndexPoolsAux wrongProto =
-            new IndexPoolsAux(ISzrLiquidity(address(liquidity)), otherProtocol, _none());
+        _newMain(wrongLiq);
+        IndexPoolsAux wrongProto = _newAux(liq, otherProtocol);
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(
-            ISzrLiquidity(address(liquidity)), protocol, wrongProto, _none(), _none()
-        );
-
-        // Both mismatched.
-        IndexPoolsAux wrongBoth =
-            new IndexPoolsAux(ISzrLiquidity(address(otherLiquidity)), otherProtocol, _none());
+        _newMain(wrongProto);
+        IndexPoolsAux wrongBoth = _newAux(other, otherProtocol);
         vm.expectRevert(IndexPoolsState.WrongModule.selector);
-        new IndexPools(ISzrLiquidity(address(liquidity)), protocol, wrongBoth, _none(), _none());
+        _newMain(wrongBoth);
+    }
 
+    function testMatchingWiringSucceedsAtConstruction() public {
+        ISzrLiquidity liq = ISzrLiquidity(address(liquidity));
         // Matching wiring succeeds and wires shareImplementation to main.
-        IndexPoolsAux okAux =
-            new IndexPoolsAux(ISzrLiquidity(address(liquidity)), protocol, _none());
-        IndexPools main = new IndexPools(
-            ISzrLiquidity(address(liquidity)), protocol, okAux, _none(), _none()
-        );
+        IndexPoolsAux okAux = _newAux(liq, protocol);
+        IndexPools main = _newMain(okAux);
         assertEq(main.aux(), address(okAux));
         assertEq(address(main.liquidity()), address(liquidity));
         assertEq(main.protocol(), protocol);
         address impl = main.shareImplementation();
         assertTrue(impl != address(0));
         assertEq(IndexShare(impl).pools(), address(main));
+    }
+
+    function _newAux(ISzrLiquidity liq, address proto) internal returns (IndexPoolsAux) {
+        return new IndexPoolsAux(liq, proto);
+    }
+
+    function _newMain(IndexPoolsAux aux) internal returns (IndexPools) {
+        return new IndexPools(
+            ISzrLiquidity(address(liquidity)), protocol, aux, address(0), new address[](0)
+        );
     }
 
     // ---------------------------------------------------------------- helpers

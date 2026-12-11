@@ -63,12 +63,11 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         Release[8] extraReleases;
     }
 
-    /// A custodian's collector: `active` collects its fees; `pending` becomes active once
-    /// `activeAt` has passed and anyone calls `activateCollector`.
-    struct Collector {
-        address active;
-        address pending;
-        uint48 activeAt;
+    /// A registered venue: the adapter that collects its fees, and the block it was
+    /// registered in (it counts as a venue from the next block).
+    struct Venue {
+        address adapter;
+        uint96 since;
     }
 
     /// Packed metadata for one inner pool held by an outer pool (fits in a single slot).
@@ -117,8 +116,6 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     uint256 internal constant _OUTFLOW_WINDOW = 24 hours;
     uint256 internal constant _OUTFLOW_FLOOR = 70e16;
     uint256 internal constant _MAX_STEPS = 8;
-    uint256 internal constant _MAX_CUSTODIANS = 4;
-    uint256 internal constant _COLLECTOR_DELAY = 7 days;
     uint256 internal constant _CHAIN = type(uint256).max;
     address internal constant _DEAD = 0x000000000000000000000000000000000000dEaD;
 
@@ -135,23 +132,18 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         0x0dc5aa39ad8632713928757d03dc4f3c678b9462019afda2dec8f54fa5a2b235;
 
     /// Transient base of the flash guard: `uint256(keccak256("IndexPools.flashGuard")) - 1`.
-    /// Pool `id` owns the nine words from `_FLASH_SLOT + id * 9`: `feeEpoch`, then for each
-    /// custodian index 1 to 4 its `leftAt` (word `2k - 1`) and `outstanding` (word `2k`).
-    /// Ids start at 1 and grow by one per pool, so the words stay between this base and
-    /// `2**256`: reaching past it needs about `6e74` pools (`5.44e75` words / 9). The lock
-    /// slot (`0x80...06`) and the in-hook slot (`0x0dc5...`) are both below this base, so no
-    /// pool's words reach them.
+    /// Pool `id`'s fee epoch is the one word at `_FLASH_SLOT + id`. A venue's guard pair for
+    /// pool `id` (`leftAt`, `outstanding`) sits at `h` and `h + 1` where
+    /// `h = uint256(keccak256(abi.encode(_FLASH_SLOT, id, venue)))`. Ids start at 1 and grow
+    /// by one per pool, so epoch words stay between this base and `2**256`, and the lock slot
+    /// (`0x80...06`) and in-hook slot (`0x0dc5...`) are both below it. A hashed slot meets
+    /// any of those words, or another pair, only by a keccak256 collision or preimage, which
+    /// is not feasible.
     uint256 private constant _FLASH_SLOT =
         0xf3efdb5dc32f74f635ae4cd147d7d1aeb42a72d2c8d5c51095b7baa3fae821c6;
 
     ISzrLiquidity internal immutable _liquidity;
     address internal immutable _protocol;
-    // Custodians are fixed at deployment; unused ones are zero, and zero is never one.
-    address internal immutable _custodian0;
-    address internal immutable _custodian1;
-    address internal immutable _custodian2;
-    address internal immutable _custodian3;
-
     uint256 internal _poolCount;
     /// Stored rather than immutable because `IndexPoolsAux` is deployed before `IndexPools`,
     /// while `IndexPools` deploys `IndexShare` in its constructor so `IndexShare.pools` points
@@ -168,7 +160,10 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     mapping(uint256 id => InnerPool[8]) internal innerPools;
     mapping(uint256 id => address[16]) internal extraFeeTokens;
     mapping(uint256 innerId => mapping(uint256 outerId => uint256[8])) internal poolSettledAt;
-    mapping(address custodian => Collector) internal _collectors;
+    /// Adapters the manager approved.
+    mapping(address adapter => bool) internal _adapters;
+    /// Registered venues; a venue is never unregistered.
+    mapping(address venue => Venue) internal _venues;
 
     error InvalidTokenCount();
     error NativeToken();
@@ -209,14 +204,13 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     error InnerAfterShare();
     error DirectCall();
     error WrongModule();
-    error InvalidCustodian();
-    error InvalidCollector();
-    error NotCustodian();
-    error NotCollector();
-    error CollectorActive();
-    error CollectorNotReady();
-    error CustodianCollect();
     error FlashedCustodian();
+    error InvalidAdapter();
+    error NotVenue();
+    error NotAdapter();
+    error VenueCollect();
+    error AdapterApproved();
+    error InvalidVenue();
 
     event PoolCreated(
         uint256 indexed id, address indexed share, address indexed creator, address hook
@@ -257,44 +251,18 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     event Collected(
         uint256 indexed id, address indexed holder, address indexed token, uint256 amount
     );
-    event CollectorProposed(
-        address indexed custodian, address indexed collector, uint256 activeAt
-    );
-    event CollectorActivated(address indexed custodian, address indexed collector);
-    event CollectorCancelled(address indexed custodian);
-    event CollectorRevoked(address indexed custodian, address indexed collector);
-    event GivenBack(
-        uint256 indexed id, address indexed custodian, address indexed token, uint256 amount
+    event AdapterSet(address indexed adapter, bool approved);
+    event VenueRegistered(address indexed venue, address indexed adapter);
+    event VenueAdapterSet(address indexed venue, address indexed adapter);
+    event SentToProtocol(
+        uint256 indexed id, address indexed venue, address indexed token, uint256 amount
     );
 
-    constructor(ISzrLiquidity liquidity_, address protocol_, address[] memory custodians_) {
+    constructor(ISzrLiquidity liquidity_, address protocol_) {
         if (address(liquidity_) == address(0)) revert ZeroAddress();
         if (protocol_ == address(0)) revert ZeroAddress();
         _liquidity = liquidity_;
         _protocol = protocol_;
-        _checkCustodians(custodians_, protocol_);
-        _custodian0 = _custodianAt(custodians_, 0);
-        _custodian1 = _custodianAt(custodians_, 1);
-        _custodian2 = _custodianAt(custodians_, 2);
-        _custodian3 = _custodianAt(custodians_, 3);
-    }
-
-    /// Refuses more than four, zero, code-less, duplicate, this contract and the protocol.
-    function _checkCustodians(address[] memory list, address protocol_) private view {
-        if (list.length > _MAX_CUSTODIANS) revert InvalidCustodian();
-        for (uint256 i; i < list.length; i++) {
-            address c = list[i];
-            if (c == protocol_) revert InvalidCustodian();
-            if (c.code.length == 0) revert InvalidCustodian();
-            for (uint256 j; j < i; j++) {
-                if (list[j] == c) revert InvalidCustodian();
-            }
-        }
-    }
-
-    function _custodianAt(address[] memory list, uint256 i) private pure returns (address) {
-        if (i >= list.length) return address(0);
-        return list[i];
     }
 
     modifier nonReentrant() override {
@@ -344,54 +312,44 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         }
     }
 
-    // ---------------------------------------------------------------- custodians
+    // ---------------------------------------------------------------- venues
 
-    function _isCustodian(address who) internal view returns (bool) {
-        return _custodianIndex(who) != 0;
-    }
-
-    /// 1 to 4 for a custodian, 0 for anyone else (zero is never a custodian).
-    function _custodianIndex(address who) internal view returns (uint256) {
-        if (who == address(0)) return 0;
-        if (who == _custodian0) return 1;
-        if (who == _custodian1) return 2;
-        if (who == _custodian2) return 3;
-        if (who == _custodian3) return 4;
-        return 0;
-    }
-
-    function _custodianList() internal view returns (address[4] memory) {
-        return [_custodian0, _custodian1, _custodian2, _custodian3];
+    /// Treated as a venue for fees and the flash guard: registered in an earlier block.
+    /// One storage read, so venue status never changes inside a transaction.
+    function _isVenue(address who) internal view returns (bool) {
+        uint256 since = _venues[who].since;
+        if (since == 0) return false;
+        return since < block.number;
     }
 
     /// Raised on every non-release rise of pool `id`'s fees per share.
     function _bumpEpoch(uint256 id) internal {
         assembly ("memory-safe") {
-            let at := add(_FLASH_SLOT, mul(id, 9))
+            let at := add(_FLASH_SLOT, id)
             tstore(at, add(tload(at), 1))
         }
     }
 
     function _epoch(uint256 id) internal view returns (uint256 value) {
         assembly ("memory-safe") {
-            value := tload(add(_FLASH_SLOT, mul(id, 9)))
+            value := tload(add(_FLASH_SLOT, id))
         }
     }
 
-    /// Shares of pool `id` enter custodian `k`: refused when the pool's fees rose since shares
-    /// of it first left that same custodian in this transaction and are not all back yet.
-    /// Each custodian keeps its own record, so one custodian's lent units cannot be covered
-    /// by shares put into another.
-    function _enterCustodian(uint256 id, uint256 k, uint256 amount) internal {
-        uint256 base;
-        uint256 at;
-        uint256 epoch;
+    function _guardSlot(uint256 id, address venue) private pure returns (uint256) {
+        return uint256(keccak256(abi.encode(_FLASH_SLOT, id, venue)));
+    }
+
+    /// Shares of pool `id` enter `venue`: refused when the pool's fees rose since shares of
+    /// it first left that same venue in this transaction and are not all back yet. Each venue
+    /// keeps its own record, so one venue's lent units cannot be covered by shares put into
+    /// another.
+    function _enterCustodian(uint256 id, address venue, uint256 amount) internal {
+        uint256 at = _guardSlot(id, venue);
+        uint256 epoch = _epoch(id);
         uint256 leftAt;
         uint256 outstanding;
         assembly ("memory-safe") {
-            base := add(_FLASH_SLOT, mul(id, 9))
-            at := add(base, sub(mul(k, 2), 1))
-            epoch := tload(base)
             leftAt := tload(at)
             outstanding := tload(add(at, 1))
         }
@@ -404,12 +362,12 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
         }
     }
 
-    /// Shares of pool `id` leave custodian `k`: its first leave records the epoch.
-    function _leaveCustodian(uint256 id, uint256 k, uint256 amount) internal {
+    /// Shares of pool `id` leave `venue`: its first leave records the epoch.
+    function _leaveCustodian(uint256 id, address venue, uint256 amount) internal {
+        uint256 at = _guardSlot(id, venue);
+        uint256 epoch = _epoch(id);
         assembly ("memory-safe") {
-            let base := add(_FLASH_SLOT, mul(id, 9))
-            let at := add(base, sub(mul(k, 2), 1))
-            if iszero(tload(at)) { tstore(at, add(tload(base), 1)) }
+            if iszero(tload(at)) { tstore(at, add(epoch, 1)) }
             tstore(add(at, 1), add(tload(add(at, 1)), amount))
         }
     }
@@ -519,10 +477,8 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
             _settleToken(shareId, b, index, party, partyShares);
         }
         // A shared pool never holds shares itself (depth one), so it has nothing to sync.
-        uint256 toIndex = _custodianIndex(to);
-        if (toIndex != 0) _enterCustodian(shareId, toIndex, amount);
-        uint256 fromIndex = _custodianIndex(from);
-        if (fromIndex != 0) _leaveCustodian(shareId, fromIndex, amount);
+        if (_isVenue(to)) _enterCustodian(shareId, to, amount);
+        if (_isVenue(from)) _leaveCustodian(shareId, from, amount);
         IndexShare(shareToken).poolsMove(from, to, amount);
     }
 

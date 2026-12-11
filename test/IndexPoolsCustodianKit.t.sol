@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPools } from "../src/index/pools/IndexPools.sol";
 import { IndexShare } from "../src/index/pools/IndexShare.sol";
+import { TestVenueAdapter, registerTestVenues } from "./utils/TestVenueAdapter.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { INestedIndexPools, IndexPoolsNestedWorld } from "./utils/IndexPoolsNestedWorld.sol";
 
@@ -71,19 +72,22 @@ contract CustodianActor {
     }
 }
 
-/// @notice Nested world deployed with two custodians (v4 and Morpho stand-ins, no collector)
+/// @notice Nested world deployed with two venues (v4 and Morpho stand-ins, registered
+/// through a test adapter)
 /// and two actors, plus call builders for single-transaction sequences.
 abstract contract IndexPoolsCustodianWorld is IndexPoolsNestedWorld {
     MockV4Custodian internal v4;
     MockMorphoCustodian internal morpho;
     CustodianActor internal actor;
     CustodianActor internal actor2;
+    TestVenueAdapter internal venueAdapter;
 
     function setUp() public virtual override {
         super.setUp();
         v4 = new MockV4Custodian();
         morpho = new MockMorphoCustodian();
-        _deployPools(_two(address(v4), address(morpho)), new address[](2));
+        _deployPools();
+        venueAdapter = registerTestVenues(address(pools), _two(address(v4), address(morpho)));
         nested = INestedIndexPools(address(pools));
         actor = new CustodianActor();
         actor2 = new CustodianActor();

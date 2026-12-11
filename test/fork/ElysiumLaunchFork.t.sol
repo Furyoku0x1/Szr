@@ -12,7 +12,6 @@ import { DeployRemoteTreasury } from "../../script/DeployRemoteTreasury.s.sol";
 import { HookAuthority } from "../../src/HookAuthority.sol";
 import { IndexPools } from "../../src/index/pools/IndexPools.sol";
 import { IndexPoolsState } from "../../src/index/pools/IndexPoolsState.sol";
-import { IndexCustodianFees } from "../../src/index/periphery/IndexCustodianFees.sol";
 import { IMetricFactory } from "../../src/interfaces/metric/IMetricFactory.sol";
 import { ISzrLiquidity } from "../../src/interfaces/ISzrModules.sol";
 import { RemoteTreasury } from "../../src/treasury/RemoteTreasury.sol";
@@ -45,7 +44,6 @@ contract ElysiumLaunchForkTest is Test {
     HookAuthority internal authority;
     RemoteTreasury internal treasury;
     IIndexPools internal pools;
-    IndexCustodianFees internal fees;
     uint256 internal poolId;
     address internal share;
     address internal creator = makeAddr("creator");
@@ -67,14 +65,13 @@ contract ElysiumLaunchForkTest is Test {
         console.log("gas, HookAuthority script run", gasStart - gasleft());
         gasStart = gasleft();
         IndexPools deployed;
-        (treasury, deployed, fees) = treasuryScript.run(
+        (treasury, deployed) = treasuryScript.run(
             CHAIN_ID,
             ISzrLiquidity(address(authority)),
             IPoolManager(POOL_MANAGER),
             WHYPE,
             IMetricFactory(METRIC_FACTORY),
-            HOME,
-            new address[](0)
+            HOME
         );
         console.log("gas, RemoteTreasury script run (with IndexPools)", gasStart - gasleft());
         pools = IIndexPools(address(deployed));
@@ -154,7 +151,6 @@ contract ElysiumLaunchForkTest is Test {
         assertEq(info.hook, address(0), "no hook");
         assertEq(pools.idOf(share), poolId);
         assertTrue(info.started);
-        assertEq(address(fees.pools()), address(pools));
     }
 
     // ------------------------------------------------------------------ 2. round trip

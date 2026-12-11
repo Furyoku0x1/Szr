@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import { ERC20 } from "solady/tokens/ERC20.sol";
 import { IndexPoolsState } from "../src/index/pools/IndexPoolsState.sol";
 import { IndexShare } from "../src/index/pools/IndexShare.sol";
+import { registerTestVenues } from "./utils/TestVenueAdapter.sol";
 import { IndexToken } from "./utils/IndexWorld.sol";
 import { INestedIndexPools } from "./utils/IndexPoolsNestedWorld.sol";
 import {
@@ -465,7 +466,8 @@ contract IndexPoolsCustodianFourTest is IndexPoolsCustodianWorld {
             cs[i] = new MockV4Custodian();
             list[i] = address(cs[i]);
         }
-        _deployPools(list, new address[](4));
+        _deployPools();
+        registerTestVenues(address(pools), list);
         nested = INestedIndexPools(address(pools));
     }
 

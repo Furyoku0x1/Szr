@@ -133,10 +133,10 @@ contract SzrPoolsTreasuryNestedTest is PoolsTreasuryWorld {
         assertEq(usdg.balanceOf(address(treasury)), 50_000e18, "half of B");
     }
 
-    /// The pool manager is a custodian: a v4 hop pays shares out of it to the treasury, and
+    /// The pool manager is a registered venue: a v4 hop pays shares out of it to the treasury, and
     /// the next hop sells them into the outer pool in the same route.
     function test_aV4HopPayingSharesOutThenAnIndexHopOnThatShareSucceeds() public {
-        assertTrue(pools.isCustodian(address(manager)));
+        assertTrue(pools.isVenue(address(manager)));
         TestAsset(shareB).approve(address(provider), type(uint256).max);
         PoolKey memory key = _v4Pool(address(coin), shareB);
         TreasuryPoolsRoutes.Hop[] memory route =
