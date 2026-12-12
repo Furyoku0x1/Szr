@@ -51,7 +51,6 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
     error InvalidAmounts();
 
     uint256 private constant Q128 = 1 << 128;
-    uint256 private constant ADDRESS_MASK = type(uint160).max;
 
     IIndexPoolsVenueAccess public immutable indexPools;
     address public immutable protocol;
@@ -93,32 +92,14 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
 
     function isVenue(address pair) external view returns (bool) {
         if (pair.code.length == 0) return false;
-        (bool factoryOk, address factory) =
-            _staticAddress(pair, abi.encodeWithSelector(IUniswapV2PairVenue.factory.selector));
-        if (!factoryOk) return false;
+        address factory = IUniswapV2PairVenue(pair).factory();
         if (!v2FactoryApproved[factory]) return false;
-        (bool token0Ok, address token0) =
-            _staticAddress(pair, abi.encodeWithSelector(IUniswapV2PairVenue.token0.selector));
-        if (!token0Ok) return false;
-        (bool token1Ok, address token1) =
-            _staticAddress(pair, abi.encodeWithSelector(IUniswapV2PairVenue.token1.selector));
-        if (!token1Ok) return false;
-        if (token0 == address(0)) return false;
-        if (token1 == address(0)) return false;
-        if (token0 == token1) return false;
-        (bool id0Ok, uint256 id0) = _readShareId(token0);
-        if (!id0Ok) return false;
-        (bool id1Ok, uint256 id1) = _readShareId(token1);
-        if (!id1Ok) return false;
-        if (id0 == 0) {
-            if (id1 == 0) return false;
+        address token0 = IUniswapV2PairVenue(pair).token0();
+        address token1 = IUniswapV2PairVenue(pair).token1();
+        if (_shareId(token0) == 0) {
+            if (_shareId(token1) == 0) return false;
         }
-        (bool pairOk, address registeredPair) = _staticAddress(
-            factory,
-            abi.encodeWithSelector(IUniswapV2FactoryVenue.getPair.selector, token0, token1)
-        );
-        if (!pairOk) return false;
-        return registeredPair == pair;
+        return IUniswapV2FactoryVenue(factory).getPair(token0, token1) == pair;
     }
 
     function setV2Factory(address factory, bool approved) external {
@@ -279,41 +260,6 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
 
     function _shareId(address token) private view returns (uint256) {
         return indexPools.idOf(token);
-    }
-
-    function _readShareId(address token) private view returns (bool ok, uint256 id) {
-        bytes memory callData =
-            abi.encodeWithSelector(IIndexPoolsVenueAccess.idOf.selector, token);
-        address pools = address(indexPools);
-        uint256 size;
-        assembly ("memory-safe") {
-            let output := mload(0x40)
-            ok := staticcall(gas(), pools, add(callData, 0x20), mload(callData), output, 0x20)
-            size := returndatasize()
-            id := mload(output)
-        }
-        if (!ok) return (false, 0);
-        if (size != 32) return (false, 0);
-        return (true, id);
-    }
-
-    function _staticAddress(address target, bytes memory callData)
-        private
-        view
-        returns (bool ok, address value)
-    {
-        uint256 size;
-        uint256 word;
-        assembly ("memory-safe") {
-            let output := mload(0x40)
-            ok := staticcall(gas(), target, add(callData, 0x20), mload(callData), output, 0x20)
-            size := returndatasize()
-            word := mload(output)
-        }
-        if (!ok) return (false, address(0));
-        if (size != 32) return (false, address(0));
-        if (word > ADDRESS_MASK) return (false, address(0));
-        return (true, address(uint160(word)));
     }
 
     function _requireRegisteredVenue(address pair, bool requireApprovedFactory) private view {
