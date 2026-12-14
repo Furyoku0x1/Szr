@@ -24,11 +24,12 @@ import { ITreasuryPools } from "../src/treasury/TreasuryPoolsRoutes.sol";
 /// venue (it counts from the block after deployment, before any pool exists). Other adapters
 /// are approved later (`setAdapter`) and their venues registered (`registerVenue`).
 ///
-/// Broadcast procedure (the prediction holds only if the three transactions are the
-/// broadcaster's next three):
+/// Broadcast procedure (the prediction holds only if the four creations are the
+/// broadcaster's next four transactions):
 /// 1. Use a dedicated, fresh key for this run and nothing else.
 /// 2. Run with `--slow`, so each transaction is mined before the next is sent.
-/// 3. If the run stops part way, recover only with `--resume`; never re-run from the start.
+/// 3. If a creation fails or the run stops part way, resume with `--resume`; never restart
+///    from the start.
 /// 4. Send nothing else from the key while the run is in progress.
 /// 5. Before creating any pool, check on-chain that `pools.protocol()` has code and equals
 ///    the deployed `SzrPoolsTreasury`.

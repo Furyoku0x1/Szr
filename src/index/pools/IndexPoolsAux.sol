@@ -311,11 +311,8 @@ contract IndexPoolsAux is IndexPoolsState {
         bool[] memory shareFlags = new bool[](tokenList.length);
         for (uint256 i; i < tokenList.length; i++) {
             uint256 index = _feeIndex(id, tokenList[i]);
-            _settleToken(id, p, index, holder, holderShares);
-            HolderFee storage hf = holderFees[id][holder][index];
-            uint256 amount = hf.earned;
+            uint256 amount = _takeEarned(id, p, index, holder, holderShares);
             if (amount == 0) continue;
-            hf.earned = 0;
             amounts[i] = amount;
             shareFlags[i] = innerMask & (1 << index) != 0;
         }
@@ -324,6 +321,24 @@ contract IndexPoolsAux is IndexPoolsState {
             _pushToken(tokenList[i], msg.sender, amounts[i], shareFlags[i]);
             emit Collected(id, holder, tokenList[i], amounts[i]);
         }
+    }
+
+    /// `_settleToken` and then clearing `earned`, without writing `earned` only to clear it.
+    function _takeEarned(
+        uint256 id,
+        Pool storage p,
+        uint256 index,
+        address holder,
+        uint256 holderShares
+    ) internal returns (uint256 amount) {
+        uint256 fps = p.feesPerShare[index];
+        HolderFee storage hf = holderFees[id][holder][index];
+        uint256 prev = hf.settledAt;
+        amount = hf.earned;
+        if (amount != 0) hf.earned = 0;
+        if (fps == prev) return amount;
+        if (holderShares != 0) amount += holderShares.fullMulDiv(fps - prev, Q128);
+        hf.settledAt = fps;
     }
 
     // ---------------------------------------------------------------- views
@@ -820,8 +835,14 @@ contract IndexPoolsAux is IndexPoolsState {
     }
 
     function _ready(uint256 id, uint256 deadline) internal view returns (Pool storage p) {
-        p = _pool(id);
+        p = pools[id];
+        // A started pool is always a known id (see `_startedPool`); anything else falls back
+        // to the checks in their usual order.
+        if (p.flags & FLAG_STARTED != 0) {
+            if (block.timestamp <= deadline) return p;
+        }
+        _known(id);
         if (block.timestamp > deadline) revert Expired();
-        if (p.flags & FLAG_STARTED == 0) revert NotStarted();
+        revert NotStarted();
     }
 }

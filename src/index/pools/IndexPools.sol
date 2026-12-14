@@ -486,9 +486,15 @@ contract IndexPools is IndexPoolsState {
         uint256 balanceIn = _readStored(p, indexIn);
         uint256 balanceOut = _readStored(p, indexOut);
         // Both tokens are touched, so a level can never be recorded after an inflow that
-        // the same window has already seen.
-        _touch(p, indexIn, balanceIn);
-        _checkOutflow(p, balanceOut - quote.amountOut, _touch(p, indexOut, balanceOut));
+        // the same window has already seen. A level already in this window is left alone.
+        uint32 window = uint32(block.timestamp / _OUTFLOW_WINDOW + 1);
+        if (p.levelWindows[indexIn] != window) _touch(p, indexIn, balanceIn);
+        uint256 newBalance = balanceOut - quote.amountOut;
+        if (p.levelWindows[indexOut] != window) {
+            _checkOutflow(p, newBalance, _touch(p, indexOut, balanceOut));
+        } else {
+            _checkStoredOutflow(p, indexOut, newBalance);
+        }
         _owed[tokenIn] += quote.cut;
         uint256 holderFee = quote.paidFee - quote.cut;
         if (holderFee != 0) {
@@ -656,6 +662,22 @@ contract IndexPools is IndexPoolsState {
         if (_aboveFloor(newBalance, level.balance, level.supply, supply)) return;
         if (level.previousSupply == 0) revert OutflowLimit();
         if (!_aboveFloor(newBalance, level.previousBalance, level.previousSupply, supply)) {
+            revert OutflowLimit();
+        }
+    }
+
+    /// `_checkOutflow` against the stored level of the current window, reading the previous
+    /// level only when the current one does not clear the floor.
+    function _checkStoredOutflow(Pool storage p, uint256 index, uint256 newBalance)
+        internal
+        view
+    {
+        Level storage level = p.levels[index];
+        uint256 supply = p.supply;
+        if (_aboveFloor(newBalance, level.balance, level.supply, supply)) return;
+        uint256 previousSupply = level.previousSupply;
+        if (previousSupply == 0) revert OutflowLimit();
+        if (!_aboveFloor(newBalance, level.previousBalance, previousSupply, supply)) {
             revert OutflowLimit();
         }
     }

@@ -563,7 +563,11 @@ abstract contract IndexPoolsState is ReentrancyGuardTransient {
     }
 
     function _startedPool(uint256 id) internal view returns (Pool storage p) {
-        p = _pool(id);
-        if (p.flags & FLAG_STARTED == 0) revert NotStarted();
+        p = pools[id];
+        // Only `start` sets the started bit, after `_pool(id)`, so a started pool is always a
+        // known id and the id check can wait for the error path.
+        if (p.flags & FLAG_STARTED != 0) return p;
+        _known(id);
+        revert NotStarted();
     }
 }

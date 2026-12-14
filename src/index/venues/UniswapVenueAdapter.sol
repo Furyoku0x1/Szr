@@ -126,22 +126,21 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
         emit Staked(pair, msg.sender, amount);
     }
 
+    /// @notice Leaving needs only a registered pair, so a move or a revoke never traps a
+    /// stake. Collects the pair's fees first while this adapter still owns it.
     function unstake(address pair, uint256 amount) external nonReentrant {
-        _requireRegisteredVenue(pair, false);
+        if (!indexPools.isVenue(pair)) revert InvalidVenue();
         if (amount == 0) revert InvalidAmount();
         _checkpoint(pair);
-        uint256[] memory ids = _pairIds(pair);
-        _settle(pair, ids, msg.sender);
-        uint256 balance = staked[pair][msg.sender];
-        if (amount > balance) revert InvalidAmount();
-        staked[pair][msg.sender] = balance - amount;
-        totalStaked[pair] -= amount;
-        uint256 beforeBalance = SafeTransferLib.balanceOf(pair, msg.sender);
-        SafeTransferLib.safeTransfer(pair, msg.sender, amount);
-        if (SafeTransferLib.balanceOf(pair, msg.sender) != beforeBalance + amount) {
-            revert InexactTransfer();
-        }
-        emit Unstaked(pair, msg.sender, amount);
+        _unstake(pair, amount);
+    }
+
+    /// @notice `unstake` without collecting, for when a fee token blocks the collect. The
+    /// caller gives up their part of fees not yet collected to the remaining stakers.
+    function unstakeWithoutHarvest(address pair, uint256 amount) external nonReentrant {
+        if (!indexPools.isVenue(pair)) revert InvalidVenue();
+        if (amount == 0) revert InvalidAmount();
+        _unstake(pair, amount);
     }
 
     function harvest(address pair) external nonReentrant {
@@ -154,7 +153,7 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
         nonReentrant
         returns (uint256[] memory amounts)
     {
-        _requireRegisteredVenue(pair, false);
+        if (!indexPools.isVenue(pair)) revert InvalidVenue();
         _checkpoint(pair);
         uint256[] memory ids = _pairIds(pair);
         if (!_contains(ids, indexId)) revert InvalidIndexId();
@@ -200,28 +199,65 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
 
     function _checkpoint(address pair) private {
         if (!indexPools.isAdapter(address(this))) return;
+        // After a move the fees not yet collected belong to the pair's new adapter.
+        (address adapter,) = _venueOf(pair);
+        if (adapter != address(this)) return;
         uint256[] memory ids = _pairIds(pair);
         uint256 stakers = totalStaked[pair];
         for (uint256 i; i < ids.length; i++) {
-            uint256 id = ids[i];
-            if (indexPools.totalSupply(id) == 0) continue;
-            address[] memory tokens = IIndexPoolsVenueAux(address(indexPools)).feeTokens(id);
-            uint256[] memory amounts =
-                IIndexPoolsVenueAux(address(indexPools)).collectFor(id, pair, tokens);
-            if (amounts.length != tokens.length) revert InvalidAmounts();
-            for (uint256 j; j < tokens.length; j++) {
-                uint256 amount = amounts[j];
-                if (amount == 0) continue;
-                if (stakers == 0) {
-                    protocolOwed[tokens[j]] += amount;
-                } else {
-                    rewardPerStake[
-                        pair
-                    ][id][tokens[j]] += FixedPointMathLib.fullMulDiv(amount, Q128, stakers);
-                }
-                emit Harvested(pair, id, tokens[j], amount);
-            }
+            if (indexPools.totalSupply(ids[i]) == 0) continue;
+            _collectOne(pair, ids[i], stakers);
         }
+    }
+
+    /// Credits what arrived rather than what `collectFor` reports, so a token that takes a
+    /// fee on transfer never leaves this adapter owing more than it holds. Measuring around
+    /// this one call also keeps staked LP principal out when a fee token is the LP token.
+    function _collectOne(address pair, uint256 id, uint256 stakers) private {
+        address[] memory tokens = IIndexPoolsVenueAux(address(indexPools)).feeTokens(id);
+        uint256[] memory before = new uint256[](tokens.length);
+        for (uint256 j; j < tokens.length; j++) {
+            before[j] = SafeTransferLib.balanceOf(tokens[j], address(this));
+        }
+        uint256[] memory amounts =
+            IIndexPoolsVenueAux(address(indexPools)).collectFor(id, pair, tokens);
+        if (amounts.length != tokens.length) revert InvalidAmounts();
+        for (uint256 j; j < tokens.length; j++) {
+            // A token listed twice arrived once; its first entry takes the whole difference.
+            if (_listedBefore(tokens, j)) continue;
+            uint256 afterBalance = SafeTransferLib.balanceOf(tokens[j], address(this));
+            if (afterBalance <= before[j]) continue;
+            uint256 amount = afterBalance - before[j];
+            if (stakers == 0) {
+                protocolOwed[tokens[j]] += amount;
+            } else {
+                rewardPerStake[
+                    pair
+                ][id][tokens[j]] += FixedPointMathLib.fullMulDiv(amount, Q128, stakers);
+            }
+            emit Harvested(pair, id, tokens[j], amount);
+        }
+    }
+
+    function _listedBefore(address[] memory tokens, uint256 index) private pure returns (bool) {
+        for (uint256 k; k < index; k++) {
+            if (tokens[k] == tokens[index]) return true;
+        }
+        return false;
+    }
+
+    function _unstake(address pair, uint256 amount) private {
+        _settle(pair, _pairIds(pair), msg.sender);
+        uint256 balance = staked[pair][msg.sender];
+        if (amount > balance) revert InvalidAmount();
+        staked[pair][msg.sender] = balance - amount;
+        totalStaked[pair] -= amount;
+        uint256 beforeBalance = SafeTransferLib.balanceOf(pair, msg.sender);
+        SafeTransferLib.safeTransfer(pair, msg.sender, amount);
+        if (SafeTransferLib.balanceOf(pair, msg.sender) != beforeBalance + amount) {
+            revert InexactTransfer();
+        }
+        emit Unstaked(pair, msg.sender, amount);
     }
 
     function _settle(address pair, uint256[] memory ids, address holder) private {
