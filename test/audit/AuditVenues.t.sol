@@ -68,7 +68,7 @@ contract AuditVenuesTest is IndexPoolsCustodianWorld {
         uint256[] memory venueEarned = pools.earned(id, address(pair));
         assertGt(venueEarned[0] + venueEarned[1], 0);
         vm.prank(lp);
-        uint256[] memory paid = uni.claim(address(pair), id);
+        uint256[] memory paid = uni.claim(address(pair), id, toks, true);
         for (uint256 i; i < paid.length; i++) {
             assertApproxEqAbs(paid[i], venueEarned[i], 1);
         }

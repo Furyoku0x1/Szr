@@ -49,6 +49,8 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
     error InvalidIndexId();
     error InexactTransfer();
     error InvalidAmounts();
+    error InvalidToken();
+    error DuplicateToken();
 
     uint256 private constant Q128 = 1 << 128;
 
@@ -129,18 +131,17 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
     /// @notice Leaving needs only a registered pair, so a move or a revoke never traps a
     /// stake. Collects the pair's fees first while this adapter still owns it.
     function unstake(address pair, uint256 amount) external nonReentrant {
-        if (!indexPools.isVenue(pair)) revert InvalidVenue();
-        if (amount == 0) revert InvalidAmount();
-        _checkpoint(pair);
-        _unstake(pair, amount);
+        _unstakeSkipping(pair, amount, new address[](0));
     }
 
-    /// @notice `unstake` without collecting, for when a fee token blocks the collect. The
-    /// caller gives up their part of fees not yet collected to the remaining stakers.
-    function unstakeWithoutHarvest(address pair, uint256 amount) external nonReentrant {
-        if (!indexPools.isVenue(pair)) revert InvalidVenue();
-        if (amount == 0) revert InvalidAmount();
-        _unstake(pair, amount);
+    /// @notice `unstake` that leaves out the fee tokens in `skip`, for when one blocks the
+    /// collect. The caller gives up their part of those tokens' uncollected fees to the
+    /// remaining stakers; unknown and repeated entries are ignored.
+    function unstake(address pair, uint256 amount, address[] calldata skip)
+        external
+        nonReentrant
+    {
+        _unstakeSkipping(pair, amount, skip);
     }
 
     function harvest(address pair) external nonReentrant {
@@ -148,25 +149,32 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
         _checkpoint(pair);
     }
 
-    function claim(address pair, uint256 indexId)
+    /// @notice Collects only the listed fee tokens of one index pool of the pair.
+    function harvest(address pair, uint256 indexId, address[] calldata tokenList)
+        external
+        nonReentrant
+    {
+        _validate(pair, indexId, tokenList);
+        _collectListed(pair, indexId, tokenList);
+    }
+
+    /// @notice Pays only the listed fee tokens, so one that cannot move blocks no other.
+    function claim(address pair, uint256 indexId, address[] calldata tokenList, bool collect)
         external
         nonReentrant
         returns (uint256[] memory amounts)
     {
-        if (!indexPools.isVenue(pair)) revert InvalidVenue();
-        _checkpoint(pair);
-        uint256[] memory ids = _pairIds(pair);
-        if (!_contains(ids, indexId)) revert InvalidIndexId();
-        _settleOne(pair, indexId, msg.sender);
-        address[] memory tokens = IIndexPoolsVenueAux(address(indexPools)).feeTokens(indexId);
-        amounts = new uint256[](tokens.length);
-        for (uint256 i; i < tokens.length; i++) {
-            uint256 scaled = accruedScaled[pair][indexId][msg.sender][tokens[i]];
+        _validate(pair, indexId, tokenList);
+        if (collect) _collectListed(pair, indexId, tokenList);
+        _settleTokens(pair, indexId, msg.sender, tokenList);
+        amounts = new uint256[](tokenList.length);
+        for (uint256 i; i < tokenList.length; i++) {
+            uint256 scaled = accruedScaled[pair][indexId][msg.sender][tokenList[i]];
             uint256 amount = scaled / Q128;
             if (amount == 0) continue;
-            accruedScaled[pair][indexId][msg.sender][tokens[i]] = scaled - amount * Q128;
+            accruedScaled[pair][indexId][msg.sender][tokenList[i]] = scaled - amount * Q128;
             amounts[i] = amount;
-            SafeTransferLib.safeTransfer(tokens[i], msg.sender, amount);
+            SafeTransferLib.safeTransfer(tokenList[i], msg.sender, amount);
         }
         emit Claimed(pair, indexId, msg.sender);
     }
@@ -198,23 +206,80 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
     }
 
     function _checkpoint(address pair) private {
-        if (!indexPools.isAdapter(address(this))) return;
-        // After a move the fees not yet collected belong to the pair's new adapter.
-        (address adapter,) = _venueOf(pair);
-        if (adapter != address(this)) return;
+        _checkpointSkipping(pair, new address[](0));
+    }
+
+    function _checkpointSkipping(address pair, address[] memory skip) private {
+        if (!_collectable(pair)) return;
         uint256[] memory ids = _pairIds(pair);
-        uint256 stakers = totalStaked[pair];
         for (uint256 i; i < ids.length; i++) {
             if (indexPools.totalSupply(ids[i]) == 0) continue;
-            _collectOne(pair, ids[i], stakers);
+            address[] memory tokens = _without(_feeTokens(ids[i]), skip);
+            if (tokens.length == 0) continue;
+            _collectTokens(pair, ids[i], totalStaked[pair], tokens);
+        }
+    }
+
+    /// After a move the fees not yet collected belong to the pair's new adapter.
+    function _collectable(address pair) private view returns (bool) {
+        if (!indexPools.isAdapter(address(this))) return false;
+        (address adapter,) = _venueOf(pair);
+        return adapter == address(this);
+    }
+
+    /// Collects a validated list; it does nothing when the pool cannot be collected from.
+    function _collectListed(address pair, uint256 id, address[] memory tokens) private {
+        if (!_collectable(pair)) return;
+        if (indexPools.totalSupply(id) == 0) return;
+        if (tokens.length == 0) return;
+        _collectTokens(pair, id, totalStaked[pair], tokens);
+    }
+
+    function _feeTokens(uint256 id) private view returns (address[] memory) {
+        return IIndexPoolsVenueAux(address(indexPools)).feeTokens(id);
+    }
+
+    /// Skipped tokens are dropped before any call, so a blocked one is never touched.
+    function _without(address[] memory tokens, address[] memory skip)
+        private
+        pure
+        returns (address[] memory kept)
+    {
+        kept = new address[](tokens.length);
+        uint256 count;
+        for (uint256 i; i < tokens.length; i++) {
+            if (_has(skip, tokens[i])) continue;
+            kept[count++] = tokens[i];
+        }
+        assembly ("memory-safe") {
+            mstore(kept, count)
+        }
+    }
+
+    function _has(address[] memory list, address token) private pure returns (bool) {
+        for (uint256 i; i < list.length; i++) {
+            if (list[i] == token) return true;
+        }
+        return false;
+    }
+
+    /// Checked before any early return, so a bad call fails the same in every state.
+    function _validate(address pair, uint256 id, address[] memory list) private view {
+        if (!indexPools.isVenue(pair)) revert InvalidVenue();
+        if (!_contains(_pairIds(pair), id)) revert InvalidIndexId();
+        address[] memory known = _feeTokens(id);
+        for (uint256 i; i < list.length; i++) {
+            if (!_has(known, list[i])) revert InvalidToken();
+            if (_listedBefore(list, i)) revert DuplicateToken();
         }
     }
 
     /// Credits what arrived rather than what `collectFor` reports, so a token that takes a
     /// fee on transfer never leaves this adapter owing more than it holds. Measuring around
     /// this one call also keeps staked LP principal out when a fee token is the LP token.
-    function _collectOne(address pair, uint256 id, uint256 stakers) private {
-        address[] memory tokens = IIndexPoolsVenueAux(address(indexPools)).feeTokens(id);
+    function _collectTokens(address pair, uint256 id, uint256 stakers, address[] memory tokens)
+        private
+    {
         uint256[] memory before = new uint256[](tokens.length);
         for (uint256 j; j < tokens.length; j++) {
             before[j] = SafeTransferLib.balanceOf(tokens[j], address(this));
@@ -246,6 +311,13 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
         return false;
     }
 
+    function _unstakeSkipping(address pair, uint256 amount, address[] memory skip) private {
+        if (!indexPools.isVenue(pair)) revert InvalidVenue();
+        if (amount == 0) revert InvalidAmount();
+        _checkpointSkipping(pair, skip);
+        _unstake(pair, amount);
+    }
+
     function _unstake(address pair, uint256 amount) private {
         _settle(pair, _pairIds(pair), msg.sender);
         uint256 balance = staked[pair][msg.sender];
@@ -265,7 +337,12 @@ contract UniswapVenueAdapter is IIndexVenueAdapter, ReentrancyGuard {
     }
 
     function _settleOne(address pair, uint256 id, address holder) private {
-        address[] memory tokens = IIndexPoolsVenueAux(address(indexPools)).feeTokens(id);
+        _settleTokens(pair, id, holder, _feeTokens(id));
+    }
+
+    function _settleTokens(address pair, uint256 id, address holder, address[] memory tokens)
+        private
+    {
         uint256 balance = staked[pair][holder];
         for (uint256 i; i < tokens.length; i++) {
             address token = tokens[i];

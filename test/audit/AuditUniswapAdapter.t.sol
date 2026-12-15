@@ -89,7 +89,7 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         uint256 held = taxed.balanceOf(address(uni));
         assertGe(held, owedToProtocol + owed[1], "adapter holds what it owes");
         vm.prank(lp);
-        uni.claim(address(pair), id);
+        uni.claim(address(pair), id, toks, true);
         uni.payProtocol(address(taxed));
         assertEq(uni.protocolOwed(address(taxed)), 0);
         assertLe(taxed.balanceOf(address(uni)), 1, "only dust left");
@@ -107,12 +107,12 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         _stake(attacker, pair, 1e24);
         vm.startPrank(attacker);
         uni.harvest(address(pair));
-        uint256[] memory got = uni.claim(address(pair), id);
+        uint256[] memory got = uni.claim(address(pair), id, toks, true);
         uni.unstake(address(pair), 1e24);
         vm.stopPrank();
         assertEq(got[0] + got[1], 0, "attacker gets nothing");
         vm.prank(lp);
-        got = uni.claim(address(pair), id);
+        got = uni.claim(address(pair), id, toks, true);
         assertApproxEqAbs(got[0], pending[0], 1);
         assertApproxEqAbs(got[1], pending[1], 1);
     }
@@ -134,7 +134,7 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         uint256[] memory borrowerEarned = pools.earned(id, borrower);
         assertEq(borrowerEarned[0] + borrowerEarned[1], 0, "borrower earns nothing");
         vm.prank(lp);
-        uint256[] memory got = uni.claim(address(pair), id);
+        uint256[] memory got = uni.claim(address(pair), id, toks, true);
         assertApproxEqAbs(got[0], pending[0], 1);
         assertApproxEqAbs(got[1], pending[1], 1);
     }
@@ -147,7 +147,7 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         IndexToken hook = IndexToken(toks[0]);
         hook.setReenter(address(uni), abi.encodeCall(uni.payProtocol, (toks[1])));
         vm.prank(lp);
-        uni.claim(address(pair), id);
+        uni.claim(address(pair), id, toks, true);
         assertTrue(hook.reentered(), "called back");
         assertFalse(hook.reenterOk(), "re-entry refused");
         assertEq(bytes4(hook.reenterResult()), ReentrancyGuard.Reentrancy.selector);
@@ -175,12 +175,42 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         assertGt(reward[lpIndex], 0, "LP token paid as a reward");
         assertGe(pair.balanceOf(address(uni)), 1e18 + reward[lpIndex]);
         vm.prank(lp2);
-        uni.claim(address(q), idC);
+        uni.claim(address(q), idC, list, true);
         vm.prank(lp);
         uni.unstake(address(pair), 1e18);
         assertEq(pair.balanceOf(lp), 1e18, "principal intact");
         assertEq(pair.balanceOf(lp2), reward[lpIndex], "reward paid");
         assertLe(pair.balanceOf(address(uni)), 1, "only dust left");
+    }
+
+    /// A subset claim of the LP token as a fee token, collecting it fresh, never reaches
+    /// the staked principal.
+    function test_attackFails_subsetClaimOfLpFeeTokenKeepsPrincipal() public {
+        _stake(lp, pair, 1e18);
+        IndexToken other = new IndexToken(18);
+        address[] memory list = _pairSorted(address(pair), address(other));
+        uint256 idC = _poolWithTokens(list, _equal(2), _units(1000, 1000), FEE);
+        address shareC = _shareOf(idC);
+        AuditV2Pair q = new AuditV2Pair(address(factory), shareC, toks[0]);
+        factory.set(shareC, toks[0], address(q));
+        pools.registerVenue(address(q), address(uni));
+        vm.roll(block.number + 1);
+        _seed(idC, address(q), 2e23);
+        _stake(lp2, q, 1e18);
+        _swapSingle(idC, list[0], list[1], 1e20, true);
+        _swapSingle(idC, list[1], list[0], 1e20, true);
+        uint256 lpIndex = list[0] == address(pair) ? 0 : 1;
+        uint256 pending = pools.earned(idC, address(q))[lpIndex];
+        assertGt(pending, 0, "LP token accrued");
+        address[] memory only = new address[](1);
+        only[0] = address(pair);
+        vm.prank(lp2);
+        uint256 got = uni.claim(address(q), idC, only, true)[0];
+        assertApproxEqAbs(got, pending, 1, "the reward, not principal");
+        assertGe(pair.balanceOf(address(uni)), 1e18, "principal intact");
+        vm.prank(lp);
+        uni.unstake(address(pair), 1e18);
+        assertEq(pair.balanceOf(lp), 1e18, "principal returned");
     }
 
     // ------------------------------------------------------------------ fuzz
@@ -206,7 +236,7 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
     }
 
     function _fuzzStep(uint256 seed) internal {
-        uint256 op = seed % 6;
+        uint256 op = seed % 9;
         uint256 a = (seed >> 8) % ACTORS;
         uint256 amount = seed >> 16;
         uint256 held = uni.staked(address(pair), who[a]);
@@ -222,39 +252,62 @@ contract AuditUniswapAdapterTest is IndexPoolsCustodianWorld {
         } else if (op == 2) {
             if (held == 0) return;
             vm.prank(who[a]);
-            uni.unstakeWithoutHarvest(address(pair), bound(amount, 1, held));
+            uni.unstake(address(pair), bound(amount, 1, held), toks);
         } else if (op == 3) {
             _shadowCheckpoint();
             _claimFor(a);
         } else if (op == 4) {
             vm.warp(block.timestamp + 1 hours);
             _accrue(id, bound(amount, 1e15, 1e21));
-        } else {
+        } else if (op == 5) {
             _shadowCheckpoint();
             uni.harvest(address(pair));
+        } else {
+            _subsetStep(op, a, amount, held);
+        }
+    }
+
+    /// Steps that touch one fee token only; the other stays uncollected for later stakers.
+    function _subsetStep(uint256 op, uint256 a, uint256 amount, uint256 held) internal {
+        uint256 t = (amount >> 200) % 2;
+        address[] memory one = new address[](1);
+        one[0] = toks[t];
+        if (op == 6) {
+            _shadowToken(t);
+            uni.harvest(address(pair), id, one);
+        } else if (op == 7) {
+            vm.prank(who[a]);
+            paid[a][t] += uni.claim(address(pair), id, one, false)[0];
+        } else {
+            if (held == 0) return;
+            _shadowToken(1 - t);
+            vm.prank(who[a]);
+            uni.unstake(address(pair), bound(amount, 1, held), one);
         }
     }
 
     /// What the next collect will take, split exactly by the current stakes.
     function _shadowCheckpoint() internal {
-        uint256[] memory pending = pools.earned(id, address(pair));
+        _shadowToken(0);
+        _shadowToken(1);
+    }
+
+    /// The same for one fee token, for steps that collect only that token.
+    function _shadowToken(uint256 t) internal {
+        uint256 pending = pools.earned(id, address(pair))[t];
         uint256 total = uni.totalStaked(address(pair));
         checkpoints++;
-        for (uint256 t; t < 2; t++) {
-            collected[t] += pending[t];
-            if (total == 0) continue;
-            for (uint256 a; a < ACTORS; a++) {
-                uint256 stake = uni.staked(address(pair), who[a]);
-                shadowScaled[
-                    a
-                ][t] += FixedPointMathLib.fullMulDiv(pending[t] * stake, Q128, total);
-            }
+        collected[t] += pending;
+        if (total == 0) return;
+        for (uint256 a; a < ACTORS; a++) {
+            uint256 stake = uni.staked(address(pair), who[a]);
+            shadowScaled[a][t] += FixedPointMathLib.fullMulDiv(pending * stake, Q128, total);
         }
     }
 
     function _claimFor(uint256 a) internal {
         vm.prank(who[a]);
-        uint256[] memory got = uni.claim(address(pair), id);
+        uint256[] memory got = uni.claim(address(pair), id, toks, true);
         paid[a][0] += got[0];
         paid[a][1] += got[1];
     }

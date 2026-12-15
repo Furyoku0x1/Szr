@@ -75,7 +75,7 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
     }
 
     /// Harvests, then moves the pair and/or revokes this adapter, accrues more fees, and
-    /// leaves through `claim`, `unstake` and `unstakeWithoutHarvest`.
+    /// leaves through `claim` and `unstake` with every fee token skipped.
     function _exitAfter(bool move, bool revoke) internal {
         _stake(lp, pair, 1e18);
         _accrue(id);
@@ -93,9 +93,9 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         uint256[] memory venueBefore = pools.earned(id, address(pair));
         assertGt(_sum(venueBefore), 0);
         vm.startPrank(lp);
-        uint256[] memory paid = uni.claim(address(pair), id);
+        uint256[] memory paid = uni.claim(address(pair), id, toks, true);
         uni.unstake(address(pair), 4e17);
-        uni.unstakeWithoutHarvest(address(pair), 6e17);
+        uni.unstake(address(pair), 6e17, toks);
         vm.stopPrank();
         for (uint256 i; i < paid.length; i++) {
             assertEq(paid[i], owed[i], "harvested rewards paid");
@@ -123,18 +123,18 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         vm.startPrank(lp);
         vm.expectRevert(SafeTransferLib.TransferFailed.selector);
         uni.unstake(address(pair), 1e18);
-        uni.unstakeWithoutHarvest(address(pair), 1e18);
+        uni.unstake(address(pair), 1e18, toks);
         vm.stopPrank();
         assertEq(pair.balanceOf(lp), 1e18, "LP returned while the token refuses");
         vm.clearMockedCalls();
         // The leaver's part of the fees not yet collected goes to the remaining staker.
         vm.prank(lp2);
-        uint256[] memory paid = uni.claim(address(pair), id);
+        uint256[] memory paid = uni.claim(address(pair), id, toks, true);
         for (uint256 i; i < paid.length; i++) {
             assertApproxEqAbs(paid[i], venueEarned[i], 2, "remaining staker gets it all");
         }
         vm.prank(lp);
-        paid = uni.claim(address(pair), id);
+        paid = uni.claim(address(pair), id, toks, true);
         assertEq(_sum(paid), 0, "the leaver gave it up");
     }
 
@@ -146,18 +146,20 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         uint256[] memory early = pools.earned(id, address(pair));
         _stake(lp2, pair, 3e18);
         vm.prank(lp2);
-        assertEq(_sum(uni.claim(address(pair), id)), 0, "late staker: no earlier fees");
+        assertEq(
+            _sum(uni.claim(address(pair), id, toks, true)), 0, "late staker: no earlier fees"
+        );
         vm.prank(lp);
-        uint256[] memory paid = uni.claim(address(pair), id);
+        uint256[] memory paid = uni.claim(address(pair), id, toks, true);
         for (uint256 i; i < paid.length; i++) {
             assertApproxEqAbs(paid[i], early[i], 1);
         }
         _accrue(id);
         uint256[] memory later = pools.earned(id, address(pair));
         vm.prank(lp);
-        uint256[] memory first = uni.claim(address(pair), id);
+        uint256[] memory first = uni.claim(address(pair), id, toks, true);
         vm.prank(lp2);
-        uint256[] memory second = uni.claim(address(pair), id);
+        uint256[] memory second = uni.claim(address(pair), id, toks, true);
         for (uint256 i; i < later.length; i++) {
             assertGt(later[i], 0);
             assertApproxEqAbs(first[i], later[i] / 4, 2, "a quarter");
@@ -181,8 +183,8 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         uint256[] memory earned2 = pools.earned(id2, address(both));
         uni.harvest(address(both));
         vm.startPrank(lp);
-        uint256[] memory paid1 = uni.claim(address(both), id);
-        uint256[] memory paid2 = uni.claim(address(both), id2);
+        uint256[] memory paid1 = uni.claim(address(both), id, toks, true);
+        uint256[] memory paid2 = uni.claim(address(both), id2, pools.tokens(id2), true);
         vm.stopPrank();
         assertGt(_sum(earned1), 0);
         assertGt(_sum(earned2), 0);
@@ -229,9 +231,9 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         (, uint256[] memory second) = uni.earned(address(pair), id, lp2);
         assertApproxEqAbs(first[1] + second[1], reported * 9 / 10, 2, "nine tenths");
         vm.prank(lp);
-        uni.claim(address(pair), id);
+        uni.claim(address(pair), id, toks, true);
         vm.prank(lp2);
-        uni.claim(address(pair), id);
+        uni.claim(address(pair), id, toks, true);
         uni.payProtocol(address(taxed));
         assertEq(uni.protocolOwed(address(taxed)), 0);
         assertLe(taxed.balanceOf(address(uni)), 2, "only dust left");
@@ -290,6 +292,6 @@ contract UniswapVenueAdapterTest is IndexPoolsCustodianWorld {
         _stake(lp, pair, 1e18);
         vm.prank(lp);
         vm.expectRevert(UniswapVenueAdapter.InvalidIndexId.selector);
-        uni.claim(address(pair), id + 1);
+        uni.claim(address(pair), id + 1, toks, true);
     }
 }
